@@ -173,13 +173,13 @@ function createRouter(compendiumUtils, getSourceOrder, getAppliedSource) {
 }
 
 /**
- * @param {import('../types/aliases.d.ts').LookupFallbackOptions} options
+ * @param {import('../../../../types/aliases.d.ts').LookupFallbackOptions} options
  * @returns {(() => void) | null}
  */
 export function installLookupFallback({compendiumUtils, source, resolve, isActive = () => true, onError = () => {},
   getSourceOrder = () => [], getAppliedSource}) {
   if (typeof compendiumUtils?.getAllAutomations !== 'function' || typeof source !== 'string' || typeof resolve !== 'function') return null;
-  const router = compendiumUtils[routerKey] ?? createRouter(compendiumUtils, getSourceOrder, getAppliedSource);
+  const router = Reflect.get(compendiumUtils, routerKey) ?? createRouter(compendiumUtils, getSourceOrder, getAppliedSource);
   if (router?.protocol !== 1 || typeof router.register !== 'function') return null;
   return router.register({source, resolve, isActive, onError});
 }

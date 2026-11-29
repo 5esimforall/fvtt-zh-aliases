@@ -4,17 +4,20 @@
 import {installLookupFallback} from './medkit-lookup.mjs';
 
 /**
- * @typedef {import('../types/aliases.d.ts').ActivateProviderOptions} ActivateProviderOptions
- * @typedef {import('../types/aliases.d.ts').AdapterApi} AdapterApi
- * @typedef {import('../types/aliases.d.ts').AdapterReport} AdapterReport
- * @typedef {import('../types/aliases.d.ts').AliasPlan} AliasPlan
- * @typedef {import('../types/aliases.d.ts').AliasScope} AliasScope
- * @typedef {import('../types/aliases.d.ts').CorpusSnapshot} CorpusSnapshot
- * @typedef {import('../types/aliases.d.ts').NameEvidenceEntry} NameEvidenceEntry
- * @typedef {import('../types/aliases.d.ts').NamePair} NamePair
- * @typedef {import('../types/aliases.d.ts').TruesightNamesApi} TruesightNamesApi
+ * @typedef {import('../../../../types/aliases.d.ts').AdapterApi} AdapterApi
+ * @typedef {import('../../../../types/aliases.d.ts').AdapterReport} AdapterReport
+ * @typedef {import('../../../../types/aliases.d.ts').AliasPlan} AliasPlan
+ * @typedef {import('../../../../types/aliases.d.ts').AliasScope} AliasScope
+ * @typedef {import('../../../../types/aliases.d.ts').CorpusSnapshot} CorpusSnapshot
+ * @typedef {import('../../../../types/aliases.d.ts').NameEvidenceEntry} NameEvidenceEntry
+ * @typedef {import('../../../../types/aliases.d.ts').NamePair} NamePair
+ * @typedef {import('../../../../types/aliases.d.ts').TruesightNamesApi} TruesightNamesApi
+ */
+
+/**
+ * @template {CorpusSnapshot} [TCorpus=CorpusSnapshot]
  * @typedef {{
- *   corpus: CorpusSnapshot,
+ *   corpus: TCorpus,
  *   groups: Map<string, NameEvidenceEntry[]>,
  *   plans: Map<string, AliasPlan>,
  *   pairsCache: Map<number, { pairs: NamePair[], knownNames: Set<string> }>
@@ -54,7 +57,8 @@ export function baselineScopes(itemTypes) {
 }
 
 /**
- * @param {ActivateProviderOptions} options
+ * @template {CorpusSnapshot} [TCorpus=CorpusSnapshot]
+ * @param {import('../../../../types/aliases.d.ts').ActivateProviderOptions<TCorpus>} options
  * @returns {Promise<AdapterApi>}
  */
 export async function activateProvider({provider, core, cpr, loadCorpus, isActive = () => true}) {
@@ -71,12 +75,17 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
     api.report.status = 'unsupported-' + provider.id + '-entry';
     return api;
   }
-  /** @type {ProviderRuntimeState | null | undefined} */
+  const cprNames = core;
+  const compendiumUtils = utils.compendiumUtils;
+  const getCPRSetting = utils.genericUtils.getCPRSetting;
+  const itemTypes = utils.constants.itemTypes;
+  const getAppliedSourceFn = utils.itemUtils?.getSource;
+  /** @type {ProviderRuntimeState<TCorpus> | null | undefined} */
   let state;
   /** @type {(() => void) | null | undefined} */
   let stop;
   /**
-   * @param {ProviderRuntimeState} targetState
+   * @param {ProviderRuntimeState<TCorpus>} targetState
    * @param {number} mode
    * @param {Set<string>} scopeNames
    * @returns {NamePair[]}
@@ -85,11 +94,11 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
     let cached = targetState.pairsCache.get(mode);
     if (!cached) {
       const allNames = new Set(scopeNames);
-      for (const scope of baselineScopes(utils.constants.itemTypes)) {
+      for (const scope of baselineScopes(itemTypes)) {
         for (const name of provider.catalogNames(targetState.corpus, mode, scope)) allNames.add(name);
       }
       cached = {
-        pairs: core.collectNamePairs(targetState.corpus.sources, targetState.corpus.titleIndex, allNames),
+        pairs: cprNames.collectNamePairs(targetState.corpus.sources, targetState.corpus.titleIndex, allNames),
         knownNames: allNames
       };
       targetState.pairsCache.set(mode, cached);
@@ -102,13 +111,13 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
         }
       }
       if (missingIdKey) {
-        cached.pairs = core.collectNamePairs(targetState.corpus.sources, targetState.corpus.titleIndex, cached.knownNames);
+        cached.pairs = cprNames.collectNamePairs(targetState.corpus.sources, targetState.corpus.titleIndex, cached.knownNames);
       }
     }
     return cached.pairs;
   }
   /**
-   * @param {ProviderRuntimeState} targetState
+   * @param {ProviderRuntimeState<TCorpus>} targetState
    * @param {AdapterReport} targetReport
    * @param {number} mode
    * @param {AliasScope} scope
@@ -121,7 +130,7 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
     if (existing) return existing;
     const names = precomputedNames ?? provider.catalogNames(targetState.corpus, mode, scope);
     const pairs = pairsForMode(targetState, mode, names);
-    const result = core.planAliases({pairs, lookupNames: names, groups: targetState.groups, scope});
+    const result = cprNames.planAliases({pairs, lookupNames: names, groups: targetState.groups, scope});
     targetState.plans.set(key, result);
     (targetReport.scopes ??= []).push({...result.report, mode});
     if (result.report.status === 'cluster-conflict') targetReport.status = 'cluster-conflict';
@@ -136,15 +145,15 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
     const valid = state?.corpus.isAccessCurrent ? state.corpus.isAccessCurrent() : state?.corpus.isCurrent?.() !== false;
     if (state && !valid) state = null;
     if (!state || !/\p{Script=Han}/u.test(item.name)) return null;
-    const enabledSources = utils.genericUtils.getCPRSetting('additionalCompendiums');
+    const enabledSources = getCPRSetting('additionalCompendiums');
     if (!Object.hasOwn(enabledSources ?? {}, provider.source)) return null;
-    const scope = lookupScope(item, options, core, utils.constants.itemTypes);
+    const scope = lookupScope(item, options, cprNames, itemTypes);
     if (!scope) return null;
-    const mode = utils.genericUtils.getCPRSetting(provider.modeSetting);
+    const mode = getCPRSetting(provider.modeSetting);
     const planned = planFor(state, api.report, mode, scope);
-    return (typeof core.resolveItemAlias === 'function' ? core.resolveItemAlias(planned, item) : planned.aliases.get(item.name)) ?? null;
+    return (typeof cprNames.resolveItemAlias === 'function' ? cprNames.resolveItemAlias(planned, item) : planned.aliases.get(item.name)) ?? null;
   }
-  const queue = core.createRefreshQueue({
+  const queue = cprNames.createRefreshQueue({
     invalidate: options => {
       if (options?.retract) {
         state = null;
@@ -159,26 +168,26 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
         /** @type {ReturnType<TruesightNamesApi['itemGroups']>} */
         let groups;
         try {
-          groups = core.itemGroups(corpus.indexes, corpus.catalogFor, corpus.localItems);
+          groups = cprNames.itemGroups(corpus.indexes, corpus.catalogFor, corpus.localItems);
         } catch (error) {
           throw Object.assign(new Error('Grouping unavailable', {cause: error}), {source: 'truesight'});
         }
         await yieldTurn(idle);
         if (!isCurrent() || corpus.isCurrent?.() === false) return;
-        /** @type {ProviderRuntimeState} */
+        /** @type {ProviderRuntimeState<TCorpus>} */
         const nextState = {corpus, groups, plans: new Map(), pairsCache: new Map()};
         /** @type {AdapterReport} */
         const nextReport = {provider: provider.id, status: 'ready', grouping: 'truesight', scopes: []};
         // Validate every dictionary before enabling any fallback. Plans remain
         // scoped; the two editions never share a global display-name map.
-        const mode = utils.genericUtils.getCPRSetting(provider.modeSetting);
-        const scopes = baselineScopes(utils.constants.itemTypes);
+        const mode = getCPRSetting(provider.modeSetting);
+        const scopes = baselineScopes(itemTypes);
         const scopeNamesList = scopes.map(scope => provider.catalogNames(nextState.corpus, mode, scope));
         /** @type {Set<string>} */
         const allNames = new Set();
         for (const names of scopeNamesList) for (const name of names) allNames.add(name);
         nextState.pairsCache.set(mode, {
-          pairs: core.collectNamePairs(nextState.corpus.sources, nextState.corpus.titleIndex, allNames),
+          pairs: cprNames.collectNamePairs(nextState.corpus.sources, nextState.corpus.titleIndex, allNames),
           knownNames: allNames
         });
         await yieldTurn(idle);
@@ -191,9 +200,9 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
           }
         }
         if (!isCurrent() || corpus.isCurrent?.() === false) return;
-        if (!stop) stop = installLookupFallback({compendiumUtils: utils.compendiumUtils, source: provider.source, resolve, isActive,
-          getSourceOrder: () => Object.keys(utils.genericUtils.getCPRSetting('additionalCompendiums') ?? {}),
-          getAppliedSource: typeof utils.itemUtils?.getSource === 'function' ? item => utils.itemUtils.getSource(item) : undefined,
+        if (!stop) stop = installLookupFallback({compendiumUtils, source: provider.source, resolve, isActive,
+          getSourceOrder: () => Object.keys(getCPRSetting('additionalCompendiums') ?? {}),
+          getAppliedSource: typeof getAppliedSourceFn === 'function' ? item => getAppliedSourceFn(item) : undefined,
           onError: error => { api.lastLookupError = {status: 'lookup-error', detail: String(error)}; }});
         if (!stop) {
           state = null;
@@ -205,7 +214,7 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
       } catch (error) {
         if (isCurrent()) {
           state = null;
-          api.report = {provider: provider.id, ...core.sourceError(error)};
+          api.report = {provider: provider.id, ...cprNames.sourceError(error)};
         }
       }
     }

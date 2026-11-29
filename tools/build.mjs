@@ -8,8 +8,9 @@ export const sharedConsumers = ['cpr-zh-aliases', 'gps-zh-aliases', 'misc-zh-ali
 
 export async function syncShared({check = false, workspaceRoot = root} = {}) {
   for (const file of sharedFiles) {
+    const source = await readFile(join(workspaceRoot, 'shared', file), 'utf8');
     const generated = '// Generated from shared/' + file + '. Edit the source, then run npm run build.\n' +
-      await readFile(join(workspaceRoot, 'shared', file), 'utf8');
+      source.replace(/import\((['"])\.\.\/types\//g, 'import($1../../../../types/');
     for (const id of sharedConsumers) {
       const directory = join(workspaceRoot, 'modules', id, 'scripts/shared');
       const target = join(directory, file);

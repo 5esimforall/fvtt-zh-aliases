@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
+    "types": ["fvtt-types"],
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
@@ -13,6 +14,8 @@
   "include": [
     "types/**/*.d.ts",
     "shared/**/*.mjs",
-    "modules/*/scripts/catalog.mjs"
+    "modules/*/scripts/catalog.mjs",
+    "modules/*/scripts/main.mjs",
+    "modules/*/scripts/runtime.mjs"
   ]
 }

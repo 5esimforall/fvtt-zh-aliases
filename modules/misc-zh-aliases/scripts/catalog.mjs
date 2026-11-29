@@ -49,13 +49,14 @@ export function catalogNames(indexes, mode, scope, {folders = new Map(), automat
 }
 
 /**
- * @param {Map<string, any>} packs
+ * @param {{ entries(): IterableIterator<[string, any]> } | null | undefined} packs
  * @param {import('../../../types/aliases.d.ts').MiscCatalogContext['automations']} automations
  * @returns {import('../../../types/aliases.d.ts').MiscCatalogContext}
  */
 export function catalogContext(packs, automations) {
   /** @type {import('../../../types/aliases.d.ts').MiscPackFolderIndex} */
   const folders = new Map();
+  if (!packs) return {folders, automations};
   for (const [id, pack] of packs.entries()) {
     if (!id.startsWith(provider + '.') || !pack.visible) continue;
     folders.set(id, new Map([...(pack.folders?.values() ?? [])].map((/** @type {any} */ folder) => [folder.name, folder.id])));
