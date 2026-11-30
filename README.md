@@ -119,6 +119,6 @@ CPR_MODULES_DIR="$modules" npm test
 
 当前打包输出为：
 
-- `dist/cpr-zh-aliases-v0.3.3.zip`
-- `dist/gps-zh-aliases-v0.3.4.zip`
-- `dist/misc-zh-aliases-v0.1.4.zip`
+- `dist/cpr-zh-aliases-v0.3.4.zip`
+- `dist/gps-zh-aliases-v0.3.5.zip`
+- `dist/misc-zh-aliases-v0.1.5.zip`
