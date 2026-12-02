@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: fvtt-zh-aliases
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fvtt-zh-aliases
+      - uses: actions/checkout@v4
+        with:
+          repository: 5esimforall/truesight
+          path: truesight
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: fvtt-zh-aliases/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      - run: pnpm test
+      - run: pnpm run package
+      - name: Verify packages and manifest URLs
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const { execFileSync } = require("node:child_process");
+          const repo = process.env.GITHUB_REPO;
+          for (const id of ["cpr-zh-aliases", "gps-zh-aliases", "misc-zh-aliases"]) {
+            const manifestPath = `modules/${id}/module.json`;
+            const raw = fs.readFileSync(manifestPath);
+            const manifest = JSON.parse(raw.toString("utf8"));
+            if (manifest.id !== id) {
+              throw new Error(`Expected id=${id}, got ${manifest.id}`);
+            }
+            const expectedManifest = `https://raw.githubusercontent.com/${repo}/main/modules/${id}/module.json`;
+            const expectedDownload = `https://github.com/${repo}/releases/download/${id}-v${manifest.version}/${id}-v${manifest.version}.zip`;
+            if (manifest.manifest !== expectedManifest) {
+              throw new Error(`${id} manifest mismatch: got ${manifest.manifest}, expected ${expectedManifest}`);
+            }
+            if (manifest.download !== expectedDownload) {
+              throw new Error(`${id} download mismatch: got ${manifest.download}, expected ${expectedDownload}`);
+            }
+            const zipPath = `dist/${id}-v${manifest.version}.zip`;
+            const zipped = execFileSync("unzip", ["-p", zipPath, `${id}/module.json`]);
+            if (!raw.equals(zipped)) {
+              throw new Error(`Zipped ${id}/module.json differs byte-for-byte from ${manifestPath}`);
+            }
+          }
+          '

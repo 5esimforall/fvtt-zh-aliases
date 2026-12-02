@@ -1,6 +1,7 @@
 {
   "name": "fvtt-zh-aliases",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "test": "node tools/build.mjs --check && node --test tests/*.test.mjs",

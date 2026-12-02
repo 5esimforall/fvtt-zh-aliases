@@ -2,12 +2,25 @@
   "id": "gps-zh-aliases",
   "title": "GPS 中文别名 · Chinese Names for GPS",
   "description": "在 CPR Medkit 与外部状态提示中按中文名查找 Gambit 自动化。 Chinese-name lookup for Gambit automation in CPR Medkit and status indicators.",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "compatibility": {
     "minimum": "13",
     "verified": "13",
     "maximum": "13"
   },
+  "authors": [
+    {
+      "name": "5esimforall",
+      "url": "https://github.com/5esimforall"
+    }
+  ],
+  "url": "https://github.com/5esimforall/fvtt-zh-aliases",
+  "license": "https://github.com/5esimforall/fvtt-zh-aliases/blob/main/LICENSE",
+  "readme": "https://github.com/5esimforall/fvtt-zh-aliases/blob/main/README.md",
+  "bugs": "https://github.com/5esimforall/fvtt-zh-aliases/issues",
+  "changelog": "https://github.com/5esimforall/fvtt-zh-aliases/releases",
+  "manifest": "https://raw.githubusercontent.com/5esimforall/fvtt-zh-aliases/main/modules/gps-zh-aliases/module.json",
+  "download": "https://github.com/5esimforall/fvtt-zh-aliases/releases/download/gps-zh-aliases-v0.3.6/gps-zh-aliases-v0.3.6.zip",
   "esmodules": [
     "scripts/main.mjs"
   ],
@@ -22,6 +35,7 @@
       {
         "id": "truesight",
         "type": "module",
+        "manifest": "https://github.com/5esimforall/truesight/releases/latest/download/module.json",
         "compatibility": {
           "minimum": "0.1.14"
         }

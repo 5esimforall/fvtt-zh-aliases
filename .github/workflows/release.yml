@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "cpr-zh-aliases-v*"
+      - "gps-zh-aliases-v*"
+      - "misc-zh-aliases-v*"
+  workflow_dispatch:
+    inputs:
+      module:
+        description: "Module to release"
+        required: true
+        type: choice
+        options:
+          - cpr-zh-aliases
+          - gps-zh-aliases
+          - misc-zh-aliases
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: fvtt-zh-aliases
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fvtt-zh-aliases
+      - uses: actions/checkout@v4
+        with:
+          repository: 5esimforall/truesight
+          path: truesight
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: fvtt-zh-aliases/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check
+      - run: pnpm test
+      - name: Validate manifest and tag
+        id: meta
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_MODULE: ${{ inputs.module }}
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const repo = process.env.GITHUB_REPO;
+          let moduleId = process.env.INPUT_MODULE;
+          let tagVer = null;
+          if (process.env.GITHUB_EVENT_NAME !== "workflow_dispatch") {
+            const m = process.env.GITHUB_REF_NAME.match(/^(cpr-zh-aliases|gps-zh-aliases|misc-zh-aliases)-v(.+)$/);
+            if (!m) {
+              throw new Error(`Invalid tag format: ${process.env.GITHUB_REF_NAME}`);
+            }
+            moduleId = m[1];
+            tagVer = m[2];
+          }
+          const manifestPath = `modules/${moduleId}/module.json`;
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          if (manifest.id !== moduleId) {
+            throw new Error(`Manifest id mismatch: expected ${moduleId}, got ${manifest.id}`);
+          }
+          if (tagVer !== null && manifest.version !== tagVer) {
+            throw new Error(`Tag version mismatch for ${moduleId}: pushed ${tagVer}, manifest has ${manifest.version}`);
+          }
+          const expectedTag = `${moduleId}-v${manifest.version}`;
+          const expectedManifest = `https://raw.githubusercontent.com/${repo}/main/modules/${moduleId}/module.json`;
+          const expectedDownload = `https://github.com/${repo}/releases/download/${expectedTag}/${moduleId}-v${manifest.version}.zip`;
+          if (manifest.manifest !== expectedManifest) {
+            throw new Error(`manifest mismatch: got ${manifest.manifest}, expected ${expectedManifest}`);
+          }
+          if (manifest.download !== expectedDownload) {
+            throw new Error(`download mismatch: got ${manifest.download}, expected ${expectedDownload}`);
+          }
+          const out = [
+            `tag=${expectedTag}`,
+            `zip_path=dist/${moduleId}-v${manifest.version}.zip`,
+            `manifest_path=${manifestPath}`,
+            `module_id=${moduleId}`,
+          ].join("\n") + "\n";
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+          '
+      - run: pnpm run package
+      - name: Verify ZIP manifest parity
+        env:
+          ZIP_PATH: ${{ steps.meta.outputs.zip_path }}
+          MANIFEST_PATH: ${{ steps.meta.outputs.manifest_path }}
+          MODULE_ID: ${{ steps.meta.outputs.module_id }}
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const { execFileSync } = require("node:child_process");
+          const raw = fs.readFileSync(process.env.MANIFEST_PATH);
+          const zipped = execFileSync("unzip", ["-p", process.env.ZIP_PATH, `${process.env.MODULE_ID}/module.json`]);
+          if (!raw.equals(zipped)) {
+            throw new Error(`Zipped ${process.env.MODULE_ID}/module.json differs byte-for-byte from ${process.env.MANIFEST_PATH}`);
+          }
+          '
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ZIP_PATH: ${{ steps.meta.outputs.zip_path }}
+          MANIFEST_PATH: ${{ steps.meta.outputs.manifest_path }}
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" "$MANIFEST_PATH" -R "$GITHUB_REPO" --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" "$MANIFEST_PATH" -R "$GITHUB_REPO" --title "$TAG" --generate-notes
+          fi
