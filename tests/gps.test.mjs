@@ -381,3 +381,87 @@ test('GPS collects name pairs at most once per mode across all baseline scopes',
   assert.equal(api.report.scopes.length, 6);
   api.stop();
 });
+
+test('GPS resolves fresh NPC and colliding Neptunium items directly while skipping fallback pack noise', async t => {
+  const docs = {
+    fireball: {
+      _id: 'fb1', name: 'Fireball', type: 'spell',
+      uuid: 'Compendium.gambits-premades.gps-spells.Item.fb1',
+      system: {source: {rules: '2014'}}
+    },
+    mistyStep: {
+      _id: 'ms1', name: 'Misty Step', type: 'spell',
+      uuid: 'Compendium.gambits-premades.gps-spells.Item.ms1',
+      system: {source: {rules: '2014'}}
+    }
+  };
+  const packs = new Map([
+    ['gambits-premades.gps-spells', {
+      visible: true, documentName: 'Item',
+      getIndex: async () => new Map([['fb1', docs.fireball], ['ms1', docs.mistyStep]])
+    }],
+    ['dnd5e.spells', {visible: true, documentName: 'Item', getIndex: async () => new Map()}],
+    ['neptunium.spells', {
+      visible: true, documentName: 'Item',
+      metadata: {flags: {truesight: {delivery: 'fallback'}}},
+      getIndex: async () => { throw new Error('fallback pack getIndex must not be called'); }
+    }]
+  ]);
+  const titleIndex = Object.fromEntries(BASE_ITEM_PACKS.map(id => [id, {titles: {}}]));
+  titleIndex['dnd5e.spells'].titles = {'Misty Step': '迷踪步'};
+  const settings = {gambitPremades: 1, additionalCompendiums: {'chris-premades': 0, 'gambits-premades': 10}};
+  const native = async (item, options = {}) => {
+    const rules = core.rulesEdition(options.rules ?? 'legacy');
+    const doc = Object.values(docs).find(d => d.name === item.name && d.system.source.rules === rules);
+    return doc ? [{document: doc, source: 'gambits-premades', priority: 10, version: 'fixture'}] : [];
+  };
+  const preferred = async (item, options) => (await native(item, options))[0]?.document;
+  const compendiumUtils = {
+    getAllAutomations: native,
+    getGPSAutomation: async () => {},
+    getPreferredAutomation: preferred,
+    getAppliedOrPreferredAutomation: preferred
+  };
+  const cpr = {
+    utils: {
+      compendiumUtils,
+      itemUtils: {getSource: () => undefined},
+      constants: {itemTypes: ['weapon', 'equipment']},
+      genericUtils: {getCPRSetting: key => settings[key]}
+    }
+  };
+  const api = await activate({
+    core, cpr, packs,
+    loadCorpus: opts => core.readCorpus({
+      ...opts, packs, localItems: [],
+      loadTitleIndex: async () => titleIndex,
+      loadGrouping: () => items => new Map(items.map(i => [i.uuid, {key: null}]))
+    })
+  });
+  t.after(() => api.stop());
+
+  // 1. Freshly imported NPC spell not in localItems/titleIndex resolves immediately
+  const npcSpell = {
+    name: '火球术', type: 'spell', actor: {type: 'npc'},
+    flags: {neptunium: {englishName: 'Fireball'}},
+    system: {source: {rules: '2014'}}
+  };
+  assert.equal((await compendiumUtils.getAllAutomations(npcSpell, {rules: 'legacy'}))[0]?.document, docs.fireball);
+
+  // 2. Display-name collision ("迷踪步" -> plan.aliases "Misty Step") yields to flags.neptunium.englishName
+  const colliding = {
+    name: '迷踪步', type: 'spell',
+    flags: {neptunium: {englishName: 'Fireball'}},
+    system: {source: {rules: '2014'}}
+  };
+  assert.equal(await compendiumUtils.getPreferredAutomation(colliding, {rules: 'legacy'}), docs.fireball);
+
+  // 3. Unsupported provenance fails closed without falling back to "Misty Step"
+  const unsupported = {
+    name: '迷踪步', type: 'spell',
+    flags: {neptunium: {englishName: 'Homebrew Blink'}},
+    system: {source: {rules: '2014'}}
+  };
+  assert.deepEqual(await compendiumUtils.getAllAutomations(unsupported, {rules: 'legacy'}), []);
+  assert.equal(await compendiumUtils.getPreferredAutomation(unsupported, {rules: 'legacy'}), undefined);
+});

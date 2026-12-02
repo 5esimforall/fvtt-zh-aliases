@@ -21,7 +21,7 @@
 
 CPR 适配在 `cprReady` 后读取 CPR 实际配置的合集 ID，尊重可见性与 `thirdParty` 设置。通过 CPR 宏表解释 `flags.chris-premades.info.identifier`，这与 `system.identifier` 是不同字段。CPR 动作译表也由该适配层追加到共同译表来源，而非写死在基座中。
 
-CPR 的全局映射入口是一张扁平显示名表，因此其全局计划保持跨代际、跨类型一致，避免误导直接查找；所有输入加载和计划生成完成后才原子替换自己拥有的键，已有外部映射及原生名称保留。初始化失败时撤回己方键。同时，控制器通过共享查询路由注册作用域为 CPR、按规则代际／特性类别／角色类型与条目自身证据（`_stats.compendiumSource` 所属组、`originalName`、`system.identifier`、完整双语名）消歧的 Medkit 与外部状态后备查找，使同名跨类或跨代际能力（如「狂暴」「偷袭」「动作如潮」「拨挡攻击」「圣疗」）无需牺牲全局安全性即可命中对应自动化。停用或 `api.stop()` 会同时撤回 `renamedItems` 中己方键并恢复查询路由。审核通知自动刷新，异步过期构建不再写入。
+CPR 的全局映射入口是一张扁平显示名表，因此其全局计划保持跨代际、跨类型一致，避免误导直接查找；所有输入加载和计划生成完成后才原子替换自己拥有的键，已有外部映射及原生名称保留。初始化失败时撤回己方键。同时，控制器通过共享查询路由注册作用域为 CPR、按规则代际／特性类别／角色类型与条目自身证据（`flags.babele.originalName`／`flags.neptunium.englishName`／`originalName`、`_stats.compendiumSource` 所属组、`system.identifier`、完整双语名）消歧的 Medkit 与外部状态后备查找，使同名跨类或跨代际能力（如「狂暴」「偷袭」「动作如潮」「拨挡攻击」「圣疗」）以及新导入但尚未进入全局表的条目（包括默认跳过 `names` 重建的 NPC 内嵌物品），都能按需要即时核对对应自动化（已在 CPR 全局 `renamedItems` 中原生命中的条目除外）。停用或 `api.stop()` 会同时撤回 `renamedItems` 中己方键并恢复查询路由。审核通知自动刷新，异步过期构建不再写入。
 
 ## 共享查询与外部状态
 
@@ -57,6 +57,6 @@ MISC 使用 `getMISCAutomation` 作为必要的上游能力检查，按 `miscPre
 
 ## 证据变更
 
-CPR、GPS、MISC 只对 Truesight 的名称、权限、来源或审核领域变更重建计划；图片等纯目录展示变化，以及怪物等非玩家角色（未持有 `class` 物品）、空世界角色、非 Item／Actor 文档和世界侧栏文件夹等不涉及名称证据的变更不会发出 `names`，因此不唤醒适配器。变更通知必须携带 `changes` 领域集合。
+CPR、GPS、MISC 只对 Truesight 的名称、权限、来源或审核领域变更重建计划；图片等纯目录展示变化，以及怪物等非玩家角色（未持有 `class` 物品）、空世界角色、非 Item／Actor 文档和世界侧栏文件夹等不涉及名称证据的变更不会发出 `names`，因此不唤醒适配器。此外，Truesight 的 `readCorpus` 跳过 `delivery: "fallback"` 按需虚拟合集而保留 `delivery: "cold"` 与已安装合集；查询路由在调用时按 `resolveItemAlias` 即时消费条目自身权威原名（`flags.babele.originalName`／`flags.neptunium.englishName`／`originalName`），使新导入的纯中文世界物品与 NPC 法术／特性无需等待 400ms+idle 刷新即可直接查找。变更通知必须携带 `changes` 领域集合。
 
 各适配器通过 `names.createRefreshQueue` 合并刷新：本地条目增删改名等非撤权刷新采用 400ms 防抖并结合 `idle: true` 调度到浏览器空闲时段执行，在构建期间保留当前有效映射与作用域计划，并在 `collectNamePairs`、`itemGroups` 与各作用域计算之间通过 `requestIdleCallback`（带超时回退）分片让出主线程；新快照校验通过后再原子替换（并过滤自身已拥有的键后再比对外部别名）。权限、来源、审核或状态失效变化立即调度（权限变更与状态失效触发 `{retract: true}` 时同步撤回旧结果），构建失败也立即撤回。最多一个构建在运行，连续变化只保留一次最新重建。发布前同时检查任务令牌和快照有效性；查找阶段通过 `isAccessCurrent()` 检查权限与可见合集是否仍有效。字段加载可以共享，译表名称对在同一模式的作用域间复用，计划、作用域和已有别名处理保持提供方独立。

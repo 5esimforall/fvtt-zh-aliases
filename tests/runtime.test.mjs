@@ -774,3 +774,100 @@ test('truesight + adapters end-to-end: creating/deleting monsters skips alias re
   assert.ok(planCalls > basePlanCalls);
   assert.equal(renamedItems.祝福术, 'Bless');
 });
+
+test('CPR controller resolves fresh and colliding Neptunium items directly while ignoring fallback pack noise and including cold packs', async t => {
+  const {createController} = await import('../modules/cpr-zh-aliases/scripts/runtime.mjs');
+  const renamedItems = {};
+  const docs = {
+    fireball: {uuid: 'cpr.14.fireball', name: 'Fireball', type: 'spell', system: {source: {rules: '2014'}}},
+    mistyStep: {uuid: 'cpr.14.misty', name: 'Misty Step', type: 'spell', system: {source: {rules: '2014'}}},
+    shield: {uuid: 'cpr.14.shield', name: 'Shield', type: 'spell', system: {source: {rules: '2014'}}},
+    shieldFeat: {uuid: 'cpr.14.shieldFeat', name: 'Shield Wall', type: 'feat', system: {source: {rules: '2014'}}}
+  };
+  const packs = new Map([
+    ['cpr.spells', {visible: true, documentName: 'Item', getIndex: async () => [docs.fireball, docs.mistyStep, docs.shield]}],
+    ['cpr.feats', {visible: true, documentName: 'Item', getIndex: async () => [docs.shieldFeat]}],
+    ['dnd5e.spells', {visible: true, documentName: 'Item', getIndex: async () => []}],
+    ['cold-fish.spells', {
+      visible: true, documentName: 'Item',
+      metadata: {flags: {truesight: {delivery: 'cold'}}},
+      getIndex: async () => new Map([
+        ['c1', {_id: 'c1', name: '护盾术', type: 'spell', flags: {babele: {originalName: 'Shield'}}, system: {source: {rules: '2014'}}}]
+      ])
+    }],
+    ['neptunium.spells', {
+      visible: true, documentName: 'Item',
+      metadata: {flags: {truesight: {delivery: 'fallback'}}},
+      getIndex: async () => { throw new Error('fallback pack getIndex must not be called by readCorpus'); }
+    }]
+  ]);
+  const titleIndex = Object.fromEntries([...BASE_ITEM_PACKS, 'chris-premades.CPRActions', 'chris-premades.CPRActions2024'].map(id => [id, {titles: {}}]));
+  titleIndex['dnd5e.spells'].titles = {'Misty Step': '迷踪步', Shield: '护盾', 'Shield Wall': '护盾'};
+  titleIndex['neptunium.spells'] = {titles: {'Other Step': '迷踪步'}};
+
+  const nativeAll = async item => {
+    const targetName = renamedItems[item.name] ?? item.name;
+    const hit = Object.values(docs).find(d => d.name === targetName && (!item.type || d.type === item.type));
+    return hit ? [{document: hit, source: 'chris-premades', priority: 0}] : [];
+  };
+  const compendiumUtils = {
+    getAllAutomations: nativeAll,
+    getPreferredAutomation: async (item, opts) => (await nativeAll(item, opts))[0]?.document,
+    getAppliedOrPreferredAutomation: async (item, opts) => (await nativeAll(item, opts))[0]?.document
+  };
+  const settings = {thirdParty: false, additionalCompendiums: {'chris-premades': 0}};
+  const cpr = {
+    macros: {}, legacyMacros: {},
+    utils: {
+      constants: {packs: {spells: 'cpr.spells', feats: 'cpr.feats'}, modernPacks: {}, itemTypes: ['weapon', 'equipment']},
+      genericUtils: {getCPRSetting: key => settings[key]},
+      itemUtils: {getSource: () => undefined},
+      compendiumUtils
+    }
+  };
+  const api = createController({
+    core, cpr, renamedItems, packs,
+    loadCorpus: opts => core.readCorpus({
+      ...opts,
+      packs, localItems: [],
+      loadTitleIndex: async () => titleIndex,
+      loadGrouping: () => items => new Map(items.map(i => [i.uuid, {key: null}]))
+    })
+  });
+  t.after(() => api.stop());
+
+  await api.refresh();
+  // Fallback pack collision did not pollute 迷踪步 -> Misty Step, while cold pack 护盾术 -> Shield was included.
+  // Cross-type 护盾 stays excluded from global renamedItems while unambiguous within the 2014 spell scope.
+  assert.equal(renamedItems.迷踪步, 'Misty Step');
+  assert.equal(renamedItems.护盾术, 'Shield');
+  assert.equal(Object.hasOwn(renamedItems, '护盾'), false);
+
+  // Freshly imported pure-Chinese Neptunium items (not in localItems/titleIndex/renamedItems), including NPC spells, resolve immediately
+  for (const item of [
+    {name: '火球术', type: 'spell', flags: {neptunium: {englishName: 'Fireball'}}, system: {source: {rules: '2014'}}},
+    {name: '火球术', type: 'spell', actor: {type: 'npc'}, flags: {neptunium: {englishName: 'Fireball'}}, system: {source: {rules: '2014'}}}
+  ]) {
+    const res = await compendiumUtils.getAllAutomations(item, {rules: 'legacy'});
+    assert.equal(res[0]?.document, docs.fireball);
+    assert.equal(await compendiumUtils.getPreferredAutomation(item, {rules: 'legacy'}), docs.fireball);
+  }
+
+  // Colliding display name ("护盾" -> scoped plan alias "Shield") yields to authoritative flags.neptunium.englishName
+  const collidingSpell = {
+    name: '护盾', type: 'spell',
+    flags: {neptunium: {englishName: 'Fireball'}},
+    system: {source: {rules: '2014'}}
+  };
+  assert.equal((await compendiumUtils.getAllAutomations(collidingSpell, {rules: 'legacy'}))[0]?.document, docs.fireball);
+  assert.equal(await compendiumUtils.getPreferredAutomation(collidingSpell, {rules: 'legacy'}), docs.fireball);
+
+  // Unsupported flags.neptunium.englishName fails closed even when colliding display name has a scoped alias ("Shield")
+  const unsupportedSpell = {
+    name: '护盾', type: 'spell',
+    flags: {neptunium: {englishName: 'Homebrew Blink'}},
+    system: {source: {rules: '2014'}}
+  };
+  assert.deepEqual(await compendiumUtils.getAllAutomations(unsupportedSpell, {rules: 'legacy'}), []);
+  assert.equal(await compendiumUtils.getPreferredAutomation(unsupportedSpell, {rules: 'legacy'}), undefined);
+});
