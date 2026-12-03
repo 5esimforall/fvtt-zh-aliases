@@ -1,16 +1,22 @@
 // @ts-check
 
-import {catalogNames} from './catalog.mjs';
+import {catalogNames, monsterCatalog} from './catalog.mjs';
 import {activateProvider} from './shared/adapter-runtime.mjs';
 
-/** @type {import('../../../types/aliases.d.ts').ProviderDescriptor} */
+/**
+ * @typedef {import('../../../types/aliases.d.ts').GpsCorpusSnapshot} GpsCorpusSnapshot
+ * @typedef {import('../../../types/aliases.d.ts').ProviderDescriptor<GpsCorpusSnapshot>} GpsProviderDescriptor
+ */
+
+/** @type {GpsProviderDescriptor} */
 const provider = {
   id: 'gps', source: 'gambits-premades', lookupMethod: 'getGPSAutomation', modeSetting: 'gambitPremades',
-  catalogNames: (corpus, mode, scope) => catalogNames(corpus.indexes, mode, scope)
+  catalogNames: (corpus, mode, scope) => catalogNames(corpus.indexes, mode, scope),
+  monsterCatalog: (corpus, mode) => monsterCatalog(corpus.indexes, mode, corpus.monsterFolders)
 };
 
 /**
- * @param {Omit<import('../../../types/aliases.d.ts').ActivateProviderOptions, 'provider'>} options
+ * @param {Omit<import('../../../types/aliases.d.ts').ActivateProviderOptions<GpsCorpusSnapshot>, 'provider'>} options
  * @returns {Promise<import('../../../types/aliases.d.ts').AdapterApi>}
  */
 export function activate(options) {

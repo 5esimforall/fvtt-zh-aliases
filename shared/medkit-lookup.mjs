@@ -5,21 +5,48 @@
 const routerKey = Symbol.for('fvtt-zh-aliases.medkit-lookup.v1');
 
 /**
- * @param {any} item
- * @param {string} name
+ * @param {any} target
+ * @param {Record<PropertyKey, any>} overrides
  * @returns {any}
  */
-function lookupView(item, name) {
+function proxyWithOverrides(target, overrides) {
   return new Proxy({}, {
     get: (_, key) => {
-      if (key === 'name') return name;
-      const value = Reflect.get(item, key, item);
-      return typeof value === 'function' ? value.bind(item) : value;
+      if (Object.hasOwn(overrides, key)) return overrides[key];
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
     },
-    has: (_, key) => key in item,
-    getPrototypeOf: () => Object.getPrototypeOf(item),
+    has: (_, key) => Object.hasOwn(overrides, key) || (key in target),
+    getPrototypeOf: () => Object.getPrototypeOf(target),
     set: () => false, defineProperty: () => false, deleteProperty: () => false
   });
+}
+
+/**
+ * @param {any} item
+ * @param {string} name
+ * @param {string} [monster]
+ * @returns {any}
+ */
+function lookupView(item, name, monster) {
+  if (!monster || !item.actor) return proxyWithOverrides(item, {name});
+  const token = item.actor.prototypeToken ? proxyWithOverrides(item.actor.prototypeToken, {name: monster}) : {name: monster};
+  const actor = proxyWithOverrides(item.actor, {prototypeToken: token});
+  const overrides = item.parent === item.actor ? {name, actor, parent: actor} : {name, actor};
+  return proxyWithOverrides(item, overrides);
+}
+
+/**
+ * @param {import('../types/aliases.d.ts').LookupResolution | undefined} value
+ * @returns {{ key: string, name: string, monster: string | undefined } | null}
+ */
+function normalizeResolution(value) {
+  if (typeof value === 'string') {
+    return value ? {key: '\0' + value, name: value, monster: undefined} : null;
+  }
+  if (!value || typeof value !== 'object' || typeof value.name !== 'string' || !value.name) return null;
+  const monster = typeof value.monster === 'string' && value.monster ? value.monster : undefined;
+  return {key: (monster ?? '') + '\0' + value.name, name: value.name, monster};
 }
 
 /**
@@ -50,7 +77,7 @@ function createRouter(compendiumUtils, getSourceOrder, getAppliedSource) {
    * @param {any} provider
    * @param {any} item
    * @param {any} options
-   * @returns {string | null}
+   * @returns {import('../types/aliases.d.ts').LookupResolution}
    */
   const resolve = (provider, item, options) => {
     if (!active(provider)) return null;
@@ -69,7 +96,7 @@ function createRouter(compendiumUtils, getSourceOrder, getAppliedSource) {
     if (!Array.isArray(results) || !anyActive()) return results;
     /** @type {Map<string, Promise<any>>} */
     const retries = new Map();
-    /** @type {Array<{ provider: any, name: string, entries: any[] }>} */
+    /** @type {Array<{ provider: any, key: string, entries: any[] }>} */
     const additions = [];
     const candidates = [...providers.values()];
     // Equal-priority aliases use CPR's configured source order, never adapter
@@ -86,22 +113,35 @@ function createRouter(compendiumUtils, getSourceOrder, getAppliedSource) {
     /** @param {string} source */
     const rank = source => { const i = order.indexOf(source); return i < 0 ? Infinity : i; };
     candidates.sort((a, b) => (rank(a.source) - rank(b.source)) || a.source.localeCompare(b.source));
+    const currentMonster = typeof item.actor?.prototypeToken?.name === 'string' ? item.actor.prototypeToken.name : undefined;
+    const currentIdentifier = typeof options?.identifier === 'string' ? options.identifier : undefined;
     for (const provider of candidates) {
       if (results.some(entry => entry.source === provider.source)) continue;
-      const name = resolve(provider, item, options);
-      if (!name || name === item.name) continue;
+      const resolved = normalizeResolution(resolve(provider, item, options));
+      if (!resolved) continue;
+      const sameName = resolved.name === item.name;
+      const sameMonster = !resolved.monster || (
+        resolved.monster === (currentIdentifier ?? currentMonster) &&
+        (!currentMonster || resolved.monster === currentMonster)
+      );
+      if (sameName && sameMonster) continue;
       try {
-        // Each distinct English name is queried once, always through the
+        // Each distinct (monster, feature) pair is queried once, always through the
         // pre-router entry rather than another provider's fallback.
-        if (!retries.has(name)) retries.set(name, originals.getAllAutomations.call(this, lookupView(item, name), {...options}));
-        const retry = await retries.get(name);
+        const retryOptions = resolved.monster ? {...options, identifier: resolved.monster} : {...options};
+        if (!retries.has(resolved.key)) {
+          retries.set(resolved.key, originals.getAllAutomations.call(
+            this, lookupView(item, resolved.name, resolved.monster), retryOptions));
+        }
+        const retry = await retries.get(resolved.key);
         if (!Array.isArray(retry)) throw new TypeError('Expected automation candidates');
-        additions.push({provider, name, entries: retry.filter(entry => entry.source === provider.source)});
+        additions.push({provider, key: resolved.key, entries: retry.filter(entry => entry.source === provider.source)});
       } catch (error) { notify(provider, error); }
     }
     // A stop, evidence refresh, or permission change while awaiting a retry
     // must not publish candidates from a withdrawn plan.
-    const extra = additions.flatMap(({provider, name, entries}) => resolve(provider, item, options) === name ? entries : []);
+    const extra = additions.flatMap(({provider, key, entries}) =>
+      normalizeResolution(resolve(provider, item, options))?.key === key ? entries : []);
     return extra.length ? [...results, ...extra].sort((a, b) => a.priority - b.priority) : results;
   }
 

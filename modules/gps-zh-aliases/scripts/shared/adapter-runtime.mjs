@@ -9,8 +9,13 @@ import {installLookupFallback} from './medkit-lookup.mjs';
  * @typedef {import('../../../../types/aliases.d.ts').AliasPlan} AliasPlan
  * @typedef {import('../../../../types/aliases.d.ts').AliasScope} AliasScope
  * @typedef {import('../../../../types/aliases.d.ts').CorpusSnapshot} CorpusSnapshot
+ * @typedef {import('../../../../types/aliases.d.ts').MonsterCatalog} MonsterCatalog
+ * @typedef {import('../../../../types/aliases.d.ts').MonsterEditionCatalog} MonsterEditionCatalog
+ * @typedef {import('../../../../types/aliases.d.ts').MonsterLookupResolution} MonsterLookupResolution
  * @typedef {import('../../../../types/aliases.d.ts').NameEvidenceEntry} NameEvidenceEntry
  * @typedef {import('../../../../types/aliases.d.ts').NamePair} NamePair
+ * @typedef {import('../../../../types/aliases.d.ts').PackFolderNameIndex} PackFolderNameIndex
+ * @typedef {import('../../../../types/aliases.d.ts').RulesEdition} RulesEdition
  * @typedef {import('../../../../types/aliases.d.ts').TruesightNamesApi} TruesightNamesApi
  */
 
@@ -20,9 +25,310 @@ import {installLookupFallback} from './medkit-lookup.mjs';
  *   corpus: TCorpus,
  *   groups: Map<string, NameEvidenceEntry[]>,
  *   plans: Map<string, AliasPlan>,
- *   pairsCache: Map<number, { pairs: NamePair[], knownNames: Set<string> }>
+ *   pairsCache: Map<number, { pairs: NamePair[], knownNames: Set<string> }>,
+ *   monsterCatalogs: Map<number, MonsterCatalog>
  * }} ProviderRuntimeState
  */
+
+/** @type {WeakMap<object, Map<string, Set<string>>>} */
+const reverseTitleCache = new WeakMap();
+/** @type {WeakMap<object, Map<string, string | null>>} */
+const foldedFolderCache = new WeakMap();
+
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
+function cleanText(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * @param {string} value
+ * @returns {boolean}
+ */
+function hasHan(value) {
+  return /\p{Script=Han}/u.test(value);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function foldMonsterText(value) {
+  return typeof value === 'string'
+    ? value.trim().replace(/[’‘]/g, "'").replace(/[–—]/g, '-').replace(/\s+/g, ' ').toLowerCase()
+    : '';
+}
+
+/**
+ * Extract an explicit English suffix/parenthetical from a bilingual display name.
+ * Returns empty string for monolingual Han or monolingual Latin inputs.
+ * @param {string} value
+ * @returns {string}
+ */
+function splitBilingualEnglish(value) {
+  const text = cleanText(value);
+  if (!text || !hasHan(text)) return '';
+  const parenMatch = text.match(/^\s*[\p{Script=Han}\s·•・\-]+[\(（]\s*([A-Za-z][^\p{Script=Han}()（）]*)\s*[\)）]\s*$/u);
+  if (parenMatch) return cleanText(parenMatch[1]);
+  const tailMatch = text.match(/^(?=.*\p{Script=Han}).*?[\p{Script=Han}）\)·•・]\s+([A-Za-z][^\p{Script=Han}]*)$/u);
+  return tailMatch ? cleanText(tailMatch[1]) : '';
+}
+
+/**
+ * @param {any} actor
+ * @returns {string}
+ */
+function babeleOriginalName(actor) {
+  return cleanText(actor?.flags?.babele?.originalName ?? actor?.prototypeToken?.flags?.babele?.originalName);
+}
+
+/**
+ * @param {object} corpus
+ * @param {Record<string, { titles?: Record<string, unknown> } | undefined> | null | undefined} titleIndex
+ * @returns {Map<string, Set<string>>}
+ */
+function reverseTitlesFor(corpus, titleIndex) {
+  let index = reverseTitleCache.get(corpus);
+  if (index) return index;
+  index = new Map();
+  for (const entry of Object.values(titleIndex ?? {})) {
+    const titles = entry?.titles;
+    if (!titles || typeof titles !== 'object') continue;
+    for (const [englishName, translatedName] of Object.entries(titles)) {
+      if (typeof englishName !== 'string' || typeof translatedName !== 'string') continue;
+      const key = foldMonsterText(translatedName);
+      if (!key) continue;
+      let set = index.get(key);
+      if (!set) {
+        set = new Set();
+        index.set(key, set);
+      }
+      set.add(englishName.trim());
+    }
+  }
+  reverseTitleCache.set(corpus, index);
+  return index;
+}
+
+/**
+ * @param {MonsterEditionCatalog} editionCatalog
+ * @returns {Map<string, string | null>}
+ */
+function foldedFoldersFor(editionCatalog) {
+  let map = foldedFolderCache.get(editionCatalog);
+  if (map) return map;
+  map = new Map();
+  for (const folderName of editionCatalog.keys()) {
+    const key = foldMonsterText(folderName);
+    if (!key) continue;
+    const existing = map.get(key);
+    if (existing === undefined) map.set(key, folderName);
+    else if (existing !== null && existing !== folderName) map.set(key, null);
+  }
+  foldedFolderCache.set(editionCatalog, map);
+  return map;
+}
+
+/**
+ * @returns {MonsterCatalog}
+ */
+export function emptyMonsterCatalog() {
+  return {'2014': new Map(), '2024': new Map()};
+}
+
+/**
+ * @param {{ entries(): IterableIterator<[string, any]> } | null | undefined} packs
+ * @param {string} [prefix]
+ * @returns {PackFolderNameIndex}
+ */
+export function collectPackFolders(packs, prefix = '') {
+  /** @type {PackFolderNameIndex} */
+  const folders = new Map();
+  if (!packs) return folders;
+  const dotPrefix = prefix ? (prefix.endsWith('.') ? prefix : prefix + '.') : '';
+  for (const [id, pack] of packs.entries()) {
+    if ((dotPrefix && !id.startsWith(dotPrefix)) || !pack?.visible) continue;
+    const rawFolders = typeof pack.folders?.values === 'function'
+      ? pack.folders.values()
+      : Array.isArray(pack.folders?.contents)
+        ? pack.folders.contents
+        : Array.isArray(pack.folders)
+          ? pack.folders
+          : [];
+    /** @type {Map<string, string>} */
+    const map = new Map();
+    for (const folder of rawFolders) {
+      if (typeof folder?.id === 'string' && typeof folder?.name === 'string') {
+        map.set(folder.id, folder.name);
+      }
+    }
+    folders.set(id, map);
+  }
+  return folders;
+}
+
+/**
+ * @param {MonsterEditionCatalog} editionCatalog
+ * @param {string} monsterName
+ * @param {Iterable<string>} lookupKeys
+ */
+export function addMonsterFeature(editionCatalog, monsterName, lookupKeys) {
+  if (!monsterName) return;
+  let features = editionCatalog.get(monsterName);
+  if (!features) {
+    features = new Map();
+    editionCatalog.set(monsterName, features);
+  }
+  for (const rawKey of lookupKeys) {
+    if (typeof rawKey !== 'string') continue;
+    const trimmed = rawKey.trim();
+    const folded = foldMonsterText(trimmed);
+    if (!folded) continue;
+    const existing = features.get(folded);
+    if (existing === undefined) features.set(folded, trimmed);
+    else if (existing !== null && existing !== trimmed) features.set(folded, null);
+  }
+}
+
+/**
+ * @param {CorpusSnapshot['indexes']} indexes
+ * @param {PackFolderNameIndex | undefined} foldersByPack
+ * @param {readonly { rules: RulesEdition, packId: string, extraKeys?: (row: any, monsterName: string) => Iterable<string> }[]} packSpecs
+ * @returns {MonsterCatalog}
+ */
+export function buildMonsterCatalogFromPacks(indexes, foldersByPack, packSpecs) {
+  const catalog = emptyMonsterCatalog();
+  if (!indexes || !foldersByPack) return catalog;
+  for (const {rules, packId, extraKeys} of packSpecs) {
+    const packFolders = foldersByPack.get(packId);
+    const index = indexes.get(packId);
+    if (!packFolders?.size || !index) continue;
+    for (const row of index.values()) {
+      if (typeof row?.folder !== 'string' || typeof row?.name !== 'string') continue;
+      const monsterName = packFolders.get(row.folder);
+      if (!monsterName) continue;
+      const keys = extraKeys ? [row.name, ...extraKeys(row, monsterName)] : [row.name];
+      addMonsterFeature(catalog[rules], monsterName, keys);
+    }
+  }
+  return catalog;
+}
+
+/**
+ * @param {any} item
+ * @returns {boolean}
+ */
+export function isNpcMonsterItem(item) {
+  if (!item || item.type === 'spell') return false;
+  if (item.actor?.type !== 'npc') return false;
+  return !item.actor?.items?.find?.((/** @type {any} */ entry) => entry?.type === 'class');
+}
+
+/**
+ * Resolve a non-spell NPC monster feature using scoped monster folder matching
+ * and authoritative English originals without inferring ambiguous monster identities.
+ * @param {{ corpus: Pick<CorpusSnapshot, 'titleIndex'>, catalog: MonsterCatalog | null | undefined, item: any, options?: any, rules: RulesEdition }} input
+ * @returns {MonsterLookupResolution | null}
+ */
+export function resolveMonsterLookup({corpus, catalog, item, options, rules}) {
+  if (!corpus || !item || typeof item !== 'object') return null;
+  const editionCatalog = catalog?.[rules];
+  if (!editionCatalog?.size) return null;
+  const foldedFolders = foldedFoldersFor(editionCatalog);
+  const reverseTitles = () => reverseTitlesFor(corpus, corpus.titleIndex);
+
+  /** @param {string} candidate @returns {string | null} */
+  const matchFolder = candidate => foldedFolders.get(foldMonsterText(candidate)) ?? null;
+
+  /** @param {string} displayName @returns {string | null} */
+  const resolveFolderFromDisplay = displayName => {
+    const clean = cleanText(displayName);
+    if (!clean) return null;
+    if (!hasHan(clean)) return matchFolder(clean);
+    const bilingual = splitBilingualEnglish(clean);
+    if (bilingual) return matchFolder(bilingual);
+    const titleMatches = reverseTitles().get(foldMonsterText(clean));
+    if (!titleMatches?.size) return null;
+    /** @type {Set<string>} */
+    const matchedFolders = new Set();
+    for (const enName of titleMatches) {
+      const folder = matchFolder(enName);
+      if (folder) matchedFolders.add(folder);
+    }
+    return matchedFolders.size === 1 ? [...matchedFolders][0] : null;
+  };
+
+  const rawOptionId = cleanText(options?.identifier);
+  const tokenName = cleanText(item.actor?.prototypeToken?.name);
+  const actorName = cleanText(item.actor?.name);
+  const hasExplicitOverride = Boolean(rawOptionId && rawOptionId !== tokenName);
+
+  /** @type {string | null} */
+  let monsterTarget = null;
+  if (hasExplicitOverride) {
+    monsterTarget = resolveFolderFromDisplay(rawOptionId);
+  } else {
+    const npMonster = cleanText(item.actor?.flags?.neptunium?.englishName);
+    const babeleMonster = babeleOriginalName(item.actor);
+    if (npMonster && babeleMonster && foldMonsterText(npMonster) !== foldMonsterText(babeleMonster)) return null;
+    const explicitMonster = npMonster || babeleMonster;
+    monsterTarget = explicitMonster
+      ? matchFolder(explicitMonster)
+      : resolveFolderFromDisplay(tokenName || actorName);
+  }
+  if (!monsterTarget) return null;
+
+  const folderFeatures = editionCatalog.get(monsterTarget);
+  if (!folderFeatures?.size) return null;
+
+  /** @param {string} candidate @returns {string | null} */
+  const matchFeature = candidate => folderFeatures.get(foldMonsterText(candidate)) ?? null;
+
+  const npFeatureEn = cleanText(item.flags?.neptunium?.englishName);
+  const npFeatureRaw = cleanText(item.flags?.neptunium?.rawEnglishName);
+  const babeleFeature = cleanText(item.flags?.babele?.originalName);
+  const npHasValue = Boolean(npFeatureEn || npFeatureRaw);
+  if (npHasValue && babeleFeature) {
+    const foldedBabele = foldMonsterText(babeleFeature);
+    const matchesNp = (npFeatureRaw && foldMonsterText(npFeatureRaw) === foldedBabele) ||
+      (npFeatureEn && foldMonsterText(npFeatureEn) === foldedBabele);
+    if (!matchesNp) return null;
+  }
+
+  /** @type {string | null} */
+  let featureTarget = null;
+  if (npHasValue || babeleFeature) {
+    for (const candidate of [babeleFeature, npFeatureRaw, npFeatureEn]) {
+      if (!candidate) continue;
+      featureTarget = matchFeature(candidate);
+      if (featureTarget) break;
+    }
+  } else {
+    const itemName = cleanText(item.name);
+    if (!itemName) return null;
+    if (!hasHan(itemName)) {
+      featureTarget = matchFeature(itemName);
+    } else {
+      const bilingual = splitBilingualEnglish(itemName);
+      if (bilingual) {
+        featureTarget = matchFeature(bilingual);
+      } else {
+        const titleMatches = reverseTitles().get(foldMonsterText(itemName));
+        if (!titleMatches?.size) return null;
+        /** @type {Set<string>} */
+        const matchedTargets = new Set();
+        for (const enName of titleMatches) {
+          const hit = matchFeature(enName);
+          if (hit) matchedTargets.add(hit);
+        }
+        if (matchedTargets.size === 1) featureTarget = [...matchedTargets][0];
+      }
+    }
+  }
+  return featureTarget ? {name: featureTarget, monster: monsterTarget} : null;
+}
 
 /**
  * @param {boolean} [idle]
@@ -139,17 +445,29 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
   /**
    * @param {any} item
    * @param {any} options
-   * @returns {string | null}
+   * @returns {import('../../../../types/aliases.d.ts').LookupResolution}
    */
   function resolve(item, options) {
     const valid = state?.corpus.isAccessCurrent ? state.corpus.isAccessCurrent() : state?.corpus.isCurrent?.() !== false;
     if (state && !valid) state = null;
-    if (!state || !/\p{Script=Han}/u.test(item.name)) return null;
+    if (!state) return null;
     const enabledSources = getCPRSetting('additionalCompendiums');
     if (!Object.hasOwn(enabledSources ?? {}, provider.source)) return null;
+    const mode = getCPRSetting(provider.modeSetting);
+    if (isNpcMonsterItem(item)) {
+      if (typeof provider.monsterCatalog !== 'function') return null;
+      const rules = cprNames.rulesEdition(options?.rules ?? 'legacy');
+      if (!rules) return null;
+      let catalog = state.monsterCatalogs.get(mode);
+      if (!catalog) {
+        catalog = provider.monsterCatalog(state.corpus, mode);
+        state.monsterCatalogs.set(mode, catalog);
+      }
+      return resolveMonsterLookup({corpus: state.corpus, catalog, item, options, rules});
+    }
+    if (!/\p{Script=Han}/u.test(item.name)) return null;
     const scope = lookupScope(item, options, cprNames, itemTypes);
     if (!scope) return null;
-    const mode = getCPRSetting(provider.modeSetting);
     const planned = planFor(state, api.report, mode, scope);
     return (typeof cprNames.resolveItemAlias === 'function' ? cprNames.resolveItemAlias(planned, item) : planned.aliases.get(item.name)) ?? null;
   }
@@ -175,7 +493,7 @@ export async function activateProvider({provider, core, cpr, loadCorpus, isActiv
         await yieldTurn(idle);
         if (!isCurrent() || corpus.isCurrent?.() === false) return;
         /** @type {ProviderRuntimeState<TCorpus>} */
-        const nextState = {corpus, groups, plans: new Map(), pairsCache: new Map()};
+        const nextState = {corpus, groups, plans: new Map(), pairsCache: new Map(), monsterCatalogs: new Map()};
         /** @type {AdapterReport} */
         const nextReport = {provider: provider.id, status: 'ready', grouping: 'truesight', scopes: []};
         // Validate every dictionary before enabling any fallback. Plans remain

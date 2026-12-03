@@ -361,3 +361,73 @@ test('MISC resolves Deflect Attacks despite NPC embedded collisions and supports
   assert.equal((await env.compendiumUtils.getAllAutomations(pcFeat, {rules: 'modern'}))[0].document, deflect24);
   api.stop();
 });
+
+test('MISC resolves scoped monster features by edition using catalogContext and fails closed on conflicts', async t => {
+  const {catalogContext} = await import('../modules/misc-zh-aliases/scripts/catalog.mjs');
+  const mimic14 = {
+    _id: 'mm14', name: 'Pseudopod', type: 'weapon', folder: 'mf14',
+    uuid: 'Compendium.midi-item-showcase-community.misc-monster-features.Item.mm14',
+    system: {source: {rules: '2014'}}
+  };
+  const mimic24 = {
+    _id: 'mm24', name: 'Pseudopod', type: 'weapon', folder: 'mf24',
+    uuid: 'Compendium.midi-item-showcase-community.misc-monster-features-2024.Item.mm24',
+    system: {source: {rules: '2024'}}
+  };
+  const packs = new FoundryCollection([
+    ['midi-item-showcase-community.misc-monster-features', {
+      visible: true, documentName: 'Item',
+      folders: [{id: 'mf14', name: 'Mimic'}],
+      getIndex: async () => new Map([[mimic14._id, mimic14]])
+    }],
+    ['midi-item-showcase-community.misc-monster-features-2024', {
+      visible: true, documentName: 'Item',
+      folders: [{id: 'mf24', name: 'Mimic'}],
+      getIndex: async () => new Map([[mimic24._id, mimic24]])
+    }]
+  ]);
+  const titleIndex = Object.fromEntries(BASE_ITEM_PACKS.map(id => [id, {titles: {}}]));
+  titleIndex['dnd5e.monsters'] = {titles: {Mimic: '拟身怪'}};
+  titleIndex['dnd5e.monsterfeatures'] = {titles: {Pseudopod: '伪足'}};
+  const settings = {miscPremades: 1, additionalCompendiums: {'midi-item-showcase-community': 10}};
+  const native = async (item, options = {}) => {
+    const rules = core.rulesEdition(options.rules ?? 'legacy');
+    const monster = options.identifier ?? item.actor?.prototypeToken?.name;
+    const hit = monster === 'Mimic' && item.name === 'Pseudopod' ? (rules === '2024' ? mimic24 : mimic14) : null;
+    return hit ? [{document: hit, source: 'midi-item-showcase-community', priority: 10, version: '1.6.15'}] : [];
+  };
+  const preferred = async (item, options) => (await native(item, options))[0]?.document;
+  const compendiumUtils = {
+    getAllAutomations: native, getMISCAutomation: async () => {},
+    getPreferredAutomation: preferred, getAppliedOrPreferredAutomation: preferred
+  };
+  const cpr = {
+    utils: {
+      compendiumUtils, itemUtils: {getSource: () => undefined},
+      constants: {itemTypes: ['weapon', 'equipment']},
+      genericUtils: {getCPRSetting: key => settings[key]}
+    }
+  };
+  const api = await activate({
+    core, cpr,
+    loadCorpus: async () => ({
+      ...await core.readCorpus({
+        packs, localItems: [], fields: ['folderId', 'folder'],
+        loadTitleIndex: async () => titleIndex,
+        loadGrouping: () => items => new Map(items.map(i => [i.uuid, {key: null}]))
+      }),
+      miscCatalog: catalogContext(packs, {})
+    })
+  });
+  t.after(() => api.stop());
+
+  const actor = {type: 'npc', prototypeToken: {name: '拟身怪'}, items: [], flags: {neptunium: {englishName: 'Mimic'}}};
+  const item = {name: '伪足', type: 'weapon', actor, flags: {neptunium: {section: 'actions', englishName: 'Pseudopod'}}};
+  assert.equal(await compendiumUtils.getPreferredAutomation(item, {rules: 'legacy'}), mimic14);
+  assert.equal(await compendiumUtils.getPreferredAutomation(item, {rules: 'modern'}), mimic24);
+  assert.deepEqual(await compendiumUtils.getAllAutomations({
+    ...item,
+    flags: {neptunium: {englishName: 'Pseudopod'}, babele: {originalName: 'Adhesive'}}
+  }, {rules: 'legacy'}), []);
+  assert.deepEqual(await compendiumUtils.getAllAutomations(item, {rules: 'legacy', identifier: 'Goblin'}), []);
+});

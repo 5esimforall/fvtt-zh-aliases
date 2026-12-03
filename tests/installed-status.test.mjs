@@ -6,6 +6,9 @@ import vm from 'node:vm';
 import {core} from '../../truesight/module/scripts/names/api.mjs';
 import {activate as activateGPS} from '../modules/gps-zh-aliases/scripts/runtime.mjs';
 import {activate as activateMISC} from '../modules/misc-zh-aliases/scripts/runtime.mjs';
+import {createController as createCprController} from '../modules/cpr-zh-aliases/scripts/runtime.mjs';
+import {collectPackFolders} from '../modules/gps-zh-aliases/scripts/shared/adapter-runtime.mjs';
+import {catalogContext as miscCatalogContext} from '../modules/misc-zh-aliases/scripts/catalog.mjs';
 import {FoundryCollection} from './helpers/foundry-collection.mjs';
 
 const modules = process.env.CPR_MODULES_DIR;
@@ -120,5 +123,223 @@ test('installed CPR title menu, Tidy header, Medkit and applied/preferred querie
     await checkStatus(makeItem('拨挡飞弹 Deflect Missiles'), false);
     await checkStatus(makeItem('Deflect Missiles'), true);
     for (const key of ['getAllAutomations', 'getPreferredAutomation', 'getAppliedOrPreferredAutomation']) assert.equal(compendiumUtils[key], ctx[key]);
+  }
+});
+
+test('installed CPR ActorMedkit and all three automation lookups resolve Chinese monster actors and features end-to-end', {
+  skip: !modules && 'set CPR_MODULES_DIR to a trusted Foundry Data/modules directory'
+}, async () => {
+  const map = JSON.parse(await readFile(join(modules, 'chris-premades/dist/main.js.map'), 'utf8'));
+  const source = suffix => {
+    const code = map.sourcesContent[map.sources.findIndex(path => path.endsWith(suffix))];
+    assert.ok(code, suffix);
+    return code;
+  };
+  const extract = (code, name) => {
+    const match = code.match(new RegExp('^(?:export )?(?:async )?function ' + name + '\\([^]*?^\\}', 'm'));
+    assert.ok(match, 'Update source replay for CPR: ' + name);
+    return match[0].replace(/^export /, '');
+  };
+  const utilities = source('/compendiumUtils.js');
+  const actorMedkitSrc = source('/medkit-actor.js');
+  const actorReadyMatch = actorMedkitSrc.match(/^    async readyData\(\) \{[^]*?^    \}/m);
+  const actorItemSourceMatch = actorMedkitSrc.match(/^    itemSource\(itemPack\) \{[^]*?^    \}/m);
+  const actorCountSourceMatch = actorMedkitSrc.match(/^    countSource\([^]*?^    \}/m);
+  const actorTooltipMatch = actorMedkitSrc.match(/^    generateTooltip\([^]*?^    \}/m);
+  assert.ok(actorReadyMatch && actorItemSourceMatch && actorCountSourceMatch && actorTooltipMatch, 'ActorMedkit methods');
+
+  const documents = new Map();
+  const packs = new FoundryCollection();
+  const cprRow = {
+    _id: 'cprPseudo', uuid: 'Compendium.chris-premades.CPRMonsterFeatures.Item.cprPseudo',
+    name: 'Pseudopod', type: 'weapon', folder: 'cpr-mimic',
+    pack: 'chris-premades.CPRMonsterFeatures',
+    flags: {'chris-premades': {info: {identifier: 'mimicPseudopod', version: '1.5.53'}}}
+  };
+  const gpsRow = {
+    _id: 'gpsPseudo', uuid: 'Compendium.gambits-premades.gps-monster-features.Item.gpsPseudo',
+    name: 'Pseudopod', type: 'weapon', folder: 'gps-mimic',
+    pack: 'gambits-premades.gps-monster-features',
+    system: {source: {custom: '2.1.44', rules: '2014'}}
+  };
+  const miscRow = {
+    _id: 'miscPseudo', uuid: 'Compendium.midi-item-showcase-community.misc-monster-features.Item.miscPseudo',
+    name: 'Pseudopod', type: 'weapon', folder: 'misc-mimic',
+    pack: 'midi-item-showcase-community.misc-monster-features',
+    system: {source: {rules: '2014'}}
+  };
+  for (const row of [cprRow, gpsRow, miscRow]) documents.set(row.uuid, Object.freeze({...row}));
+  const makeCollection = list => Object.assign(new FoundryCollection(list.map(entry => [entry._id ?? entry.id, entry])), {
+    contents: list,
+    find: fn => list.find(fn)
+  });
+  packs.set('chris-premades.CPRMonsterFeatures', {
+    visible: true, documentName: 'Item',
+    folders: makeCollection([{id: 'cpr-mimic', name: 'Mimic'}]),
+    getIndex: async () => makeCollection([cprRow]),
+    getDocument: async () => documents.get(cprRow.uuid)
+  });
+  packs.set('gambits-premades.gps-monster-features', {
+    visible: true, documentName: 'Item',
+    folders: makeCollection([{id: 'gps-mimic', name: 'Mimic'}]),
+    getIndex: async () => makeCollection([gpsRow])
+  });
+  packs.set('midi-item-showcase-community.misc-monster-features', {
+    visible: true, documentName: 'Item',
+    folders: makeCollection([{id: 'misc-mimic', name: 'Mimic'}]),
+    getIndex: async () => makeCollection([miscRow])
+  });
+
+  const renamedItems = {};
+  const legacyMacros = {mimicPseudopod: {name: 'Pseudopod', version: '1.5.53'}};
+  const settings = {
+    thirdParty: false, gambitPremades: 1, miscPremades: 1,
+    additionalCompendiums: {'chris-premades': 10, [gps]: 20, [misc]: 30}
+  };
+  const constants = {
+    packs: {monsterFeatures: 'chris-premades.CPRMonsterFeatures'},
+    modernPacks: {},
+    itemTypes: ['weapon', 'equipment', 'consumable', 'tool', 'backpack', 'loot']
+  };
+  const itemUtils = {getVersion: doc => doc?.flags?.['chris-premades']?.info?.version ?? doc?.version, isUpToDate: async () => -1};
+  const genericUtils = {
+    getCPRSetting: key => settings[key],
+    getRules: () => 'legacy',
+    translate: key => key,
+    log: () => {},
+    setProperty: (obj, path, val) => {
+      const parts = path.split('.');
+      let cur = obj;
+      while (parts.length > 1) {
+        const key = parts.shift();
+        if (!cur[key] || typeof cur[key] !== 'object') cur[key] = {};
+        cur = cur[key];
+      }
+      cur[parts[0]] = val;
+    }
+  };
+  const ctx = vm.createContext({
+    game: {packs},
+    CONFIG: {
+      chrisPremades: {renamedItems},
+      'midi-item-showcase-community': {monsterAutomations: {legacy: {Mimic: {Pseudopod: {version: '1.6.15'}}}}}
+    },
+    legacyMacros, modernMacros: {}, customMacroList: [], registeredMacroList: [],
+    constants, itemUtils, genericUtils,
+    fromUuid: async uuid => documents.get(uuid),
+    errors: {missingPack: () => {}, missingPackItem: () => {}},
+    custom: {getMacro: (id, r) => (r === 'legacy' ? legacyMacros[id] : undefined)},
+    acc: {accItems: []}, getACCAutomation: async () => undefined
+  });
+  vm.runInContext([
+    extract(source('/genericUtils.js'), 'getIdentifier'),
+    extract(source('/genericUtils.js'), 'getCPRIdentifiers'),
+    extract(source('/itemUtils.js'), 'getSource'),
+    'genericUtils.getIdentifier = getIdentifier;',
+    'genericUtils.getCPRIdentifiers = getCPRIdentifiers;',
+    'itemUtils.getSource = getSource;'
+  ].join('\n'), ctx);
+  // Load real gambitPremades & miscPremades modules in separate scopes (both define top-level `packs`)
+  vm.runInContext('globalThis.gambitPremades = (() => {\n' +
+    source('/integrations/gambitsPremades.js').replace(/^import .*;$/gm, '').replace('export let gambitPremades =', 'return') +
+    '\n})();', ctx);
+  vm.runInContext('globalThis.miscPremades = (() => {\n' +
+    source('/integrations/miscPremades.js').replace(/^import .*;$/gm, '').replace('export let miscPremades =', 'return') +
+    '\n})();', ctx);
+  await ctx.gambitPremades.init(1);
+  await ctx.miscPremades.init(1);
+  vm.runInContext([
+    extract(utilities, 'getItemFromCompendium'),
+    extract(utilities, 'getCPRAutomation'),
+    extract(utilities, 'getGPSAutomation'),
+    extract(utilities, 'getMISCAutomation'),
+    extract(utilities, 'getAllAutomations'),
+    extract(utilities, 'getPreferredAutomation'),
+    extract(utilities, 'getAppliedOrPreferredAutomation')
+  ].join('\n'), ctx);
+  const compendiumUtils = Object.fromEntries(
+    ['getCPRAutomation', 'getGPSAutomation', 'getMISCAutomation', 'getAllAutomations', 'getPreferredAutomation', 'getAppliedOrPreferredAutomation']
+      .map(key => [key, ctx[key]])
+  );
+  ctx.compendiumUtils = compendiumUtils;
+
+  const titleIndex = JSON.parse(await readFile(join(modules, 'dnd-simplified-chinese-babele-patch/translation/cn/titles.json'), 'utf8'));
+  const mimicActor = {
+    type: 'npc', name: '拟身怪', prototypeToken: {name: '拟身怪'},
+    flags: {neptunium: {englishName: 'Mimic'}},
+    items: []
+  };
+  const pseudopodItem = Object.freeze({
+    name: '伪足', type: 'weapon', actor: mimicActor, parent: mimicActor, documentName: 'Item',
+    flags: Object.freeze({neptunium: {section: 'actions', englishName: 'Pseudopod'}})
+  });
+  mimicActor.items.push(pseudopodItem);
+
+  const actorMedkitCode = `class ReplayActorMedkit {
+    constructor(actor) {
+      this.actor = actor;
+      this.identifier = actor.flags['chris-premades']?.info?.identifier ?? actor.prototypeToken.name;
+    }
+    ${actorReadyMatch[0]}
+    ${actorItemSourceMatch[0]}
+    ${actorCountSourceMatch[0]}
+    ${actorTooltipMatch[0]}
+  }`;
+  vm.runInContext(actorMedkitCode + '\nthis.ReplayActorMedkit = ReplayActorMedkit;', ctx);
+
+  // Before activation: ActorMedkit finds 0 automations on Chinese NPC + feature
+  const beforeMedkit = new ctx.ReplayActorMedkit(mimicActor);
+  await beforeMedkit.readyData();
+  assert.equal(beforeMedkit.amounts.available.value, 0);
+
+  const cpr = {macros: {}, legacyMacros, utils: {compendiumUtils, constants, genericUtils, itemUtils}};
+  const cprCtrl = createCprController({
+    core, cpr, renamedItems, packs,
+    loadCorpus: opts => core.readCorpus({
+      ...opts, packs, localItems: [], loadTitleIndex: async () => titleIndex,
+      loadGrouping: () => items => new Map(items.map(item => [item.uuid, {key: null}]))
+    })
+  });
+  await cprCtrl.refresh();
+  const gpsApi = await activateGPS({
+    core, cpr,
+    loadCorpus: async () => ({
+      ...await core.readCorpus({
+        packs, localItems: [], fields: ['folder'], loadTitleIndex: async () => titleIndex,
+        loadGrouping: () => items => new Map(items.map(item => [item.uuid, {key: null}]))
+      }),
+      monsterFolders: collectPackFolders(packs, 'gambits-premades')
+    })
+  });
+  const miscApi = await activateMISC({
+    core, cpr,
+    loadCorpus: async () => ({
+      ...await core.readCorpus({
+        packs, localItems: [], fields: ['folderId', 'folder'], loadTitleIndex: async () => titleIndex,
+        loadGrouping: () => items => new Map(items.map(item => [item.uuid, {key: null}]))
+      }),
+      miscCatalog: miscCatalogContext(packs, ctx.CONFIG['midi-item-showcase-community'].automations)
+    })
+  });
+
+  assert.equal(cprCtrl.report.status, 'ready', JSON.stringify(cprCtrl.report));
+  assert.equal(gpsApi.report.status, 'ready', JSON.stringify(gpsApi.report));
+  assert.equal(miscApi.report.status, 'ready', JSON.stringify(miscApi.report));
+  assert.equal(Object.hasOwn(renamedItems, '伪足'), false);
+  const all = await compendiumUtils.getAllAutomations(pseudopodItem, {rules: 'legacy'});
+  assert.equal(cprCtrl.lastLookupError, undefined, JSON.stringify(cprCtrl.lastLookupError));
+  assert.equal(gpsApi.lastLookupError, undefined, JSON.stringify(gpsApi.lastLookupError));
+  assert.equal(miscApi.lastLookupError, undefined, JSON.stringify(miscApi.lastLookupError));
+  assert.deepEqual(all.map(entry => entry.source), ['chris-premades', gps, misc]);
+  assert.equal(await compendiumUtils.getPreferredAutomation(pseudopodItem, {rules: 'legacy'}), documents.get(cprRow.uuid));
+
+  const afterMedkit = new ctx.ReplayActorMedkit(mimicActor);
+  await afterMedkit.readyData();
+  assert.equal(afterMedkit.amounts.available.value, 1);
+  assert.equal(afterMedkit.amounts.available.items[0].source, 'chris-premades');
+
+  cprCtrl.stop(); gpsApi.stop(); miscApi.stop();
+  for (const key of ['getAllAutomations', 'getPreferredAutomation', 'getAppliedOrPreferredAutomation']) {
+    assert.equal(compendiumUtils[key], ctx[key]);
   }
 });

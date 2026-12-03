@@ -87,15 +87,27 @@ export interface CprGlobal {
   utils?: CprUtils;
 }
 
+export interface MonsterLookupResolution {
+  name: string;
+  monster?: string;
+}
+
+export type LookupResolution = string | MonsterLookupResolution | null;
+
 export interface LookupFallbackOptions {
   compendiumUtils: CprCompendiumUtils;
   source: string;
-  resolve: (item: any, options: any) => string | null;
+  resolve: (item: any, options: any) => LookupResolution;
   isActive?: () => boolean;
   onError?: (error: unknown) => void;
   getSourceOrder?: () => string[];
   getAppliedSource?: (item: any) => string | undefined;
 }
+
+export type MonsterFolderFeatureMap = Map<string, string | null>;
+export type MonsterEditionCatalog = Map<string, MonsterFolderFeatureMap>;
+export type MonsterCatalog = Record<RulesEdition, MonsterEditionCatalog>;
+export type PackFolderNameIndex = Map<string, Map<string, string>>;
 
 export interface ProviderDescriptor<TCorpus extends CorpusSnapshot = CorpusSnapshot> {
   id: string;
@@ -103,6 +115,7 @@ export interface ProviderDescriptor<TCorpus extends CorpusSnapshot = CorpusSnaps
   lookupMethod: string;
   modeSetting: string;
   catalogNames: (corpus: TCorpus, mode: number, scope: AliasScope) => Set<string>;
+  monsterCatalog?: (corpus: TCorpus, mode: number) => MonsterCatalog;
 }
 
 export interface AdapterReport {
@@ -141,15 +154,21 @@ export interface ActivateProviderOptions<TCorpus extends CorpusSnapshot = Corpus
   isActive?: () => boolean;
 }
 
+export interface GpsCorpusSnapshot extends CorpusSnapshot {
+  monsterFolders?: PackFolderNameIndex;
+}
+
 export type MiscPackFolderIndex = Map<string, Map<string, string>>;
 
 export interface MiscCatalogContext {
   folders?: MiscPackFolderIndex;
+  monsterFolders?: PackFolderNameIndex;
   automations?: Record<string, Record<string, { factory?: unknown } | undefined> | undefined>;
 }
 
 export interface MiscCorpusSnapshot extends CorpusSnapshot {
   miscCatalog?: MiscCatalogContext;
+  monsterFolders?: PackFolderNameIndex;
 }
 
 export type CprCorpus = RawCorpusData & Partial<Pick<CorpusSnapshot, "isCurrent" | "isAccessCurrent">>;

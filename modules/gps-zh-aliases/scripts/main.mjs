@@ -1,6 +1,7 @@
 // @ts-check
 
 import {activate} from './runtime.mjs';
+import {collectPackFolders} from './shared/adapter-runtime.mjs';
 
 const id = 'gps-zh-aliases';
 /** @param {import('../../../types/aliases.d.ts').AdapterApi} api */
@@ -28,9 +29,12 @@ Hooks.once('cprReady', async () => {
     else { changedDuringLoad = true; retractDuringLoad ||= retract; immediateDuringLoad ||= immediate; }
   });
   api = await activate({core, cpr: globalThis.chrisPremades,
-    loadCorpus: () => {
-      if (!core) return Promise.reject(new Error('Truesight unavailable'));
-      return core.loadCorpus();
+    loadCorpus: async () => {
+      if (!core) throw new Error('Truesight unavailable');
+      return {
+        ...await core.loadCorpus({fields: ['folder']}),
+        monsterFolders: collectPackFolders(typeof game !== 'undefined' ? game.packs : undefined, 'gambits-premades')
+      };
     },
     isActive: () => ['truesight', id, 'chris-premades', 'gambits-premades']
       .every(moduleId => Boolean(typeof game !== 'undefined' && game.modules?.get(moduleId)?.active))});

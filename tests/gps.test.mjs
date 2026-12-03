@@ -465,3 +465,134 @@ test('GPS resolves fresh NPC and colliding Neptunium items directly while skippi
   assert.deepEqual(await compendiumUtils.getAllAutomations(unsupported, {rules: 'legacy'}), []);
   assert.equal(await compendiumUtils.getPreferredAutomation(unsupported, {rules: 'legacy'}), undefined);
 });
+
+test('GPS resolves scoped monster features from authoritative originals, bilingual names, titleIndex, and explicit overrides', async t => {
+  const {collectPackFolders} = await import('../modules/gps-zh-aliases/scripts/shared/adapter-runtime.mjs');
+  const mimic2014 = {
+    _id: 'gp14', name: 'Pseudopod', type: 'weapon', folder: 'f-mimic-14',
+    uuid: 'Compendium.gambits-premades.gps-monster-features.Item.gp14',
+    system: {source: {rules: '2014'}}
+  };
+  const breath2014 = {
+    _id: 'gb14', name: 'Fire Breath (Recharge 5-6)', type: 'feat', folder: 'f-dragon-14',
+    uuid: 'Compendium.gambits-premades.gps-monster-features.Item.gb14',
+    system: {source: {rules: '2014'}}
+  };
+  const mimic2024 = {
+    _id: 'gp24', name: 'Pseudopod', type: 'weapon', folder: 'f-mimic-24',
+    uuid: 'Compendium.gambits-premades.gps-monster-features-2024.Item.gp24',
+    system: {source: {rules: '2024'}}
+  };
+  const trollBite2014 = {
+    _id: 'gt14', name: 'Bite', type: 'weapon', folder: 'f-troll-14',
+    uuid: 'Compendium.gambits-premades.gps-monster-features.Item.gt14',
+    system: {source: {rules: '2014'}}
+  };
+  const allDocs = [mimic2014, breath2014, mimic2024, trollBite2014];
+  const packs = new Map([
+    ['gambits-premades.gps-monster-features', {
+      visible: true, documentName: 'Item',
+      folders: [{id: 'f-mimic-14', name: 'Mimic'}, {id: 'f-dragon-14', name: 'Adult Red Dragon'}, {id: 'f-troll-14', name: 'Troll'}],
+      getIndex: async () => new Map([['gp14', mimic2014], ['gb14', breath2014], ['gt14', trollBite2014]])
+    }],
+    ['gambits-premades.gps-monster-features-2024', {
+      visible: true, documentName: 'Item',
+      folders: [{id: 'f-mimic-24', name: 'Mimic'}],
+      getIndex: async () => new Map([['gp24', mimic2024]])
+    }]
+  ]);
+  const titleIndex = Object.fromEntries(BASE_ITEM_PACKS.map(id => [id, {titles: {}}]));
+  titleIndex['dnd5e.monsters'] = {titles: {Mimic: '拟身怪', Troll: '巨魔'}};
+  titleIndex['dnd5e.monsterfeatures'] = {titles: {Pseudopod: '伪足', Bite: '啃咬'}};
+  const settings = {gambitPremades: 1, additionalCompendiums: {'gambits-premades': 10}};
+  const native = async (item, options = {}) => {
+    const rules = core.rulesEdition(options.rules ?? 'legacy');
+    const monster = options.identifier ?? item.actor?.prototypeToken?.name;
+    const folderId = monster === 'Mimic' ? (rules === '2024' ? 'f-mimic-24' : 'f-mimic-14')
+      : monster === 'Adult Red Dragon' && rules === '2014' ? 'f-dragon-14'
+      : monster === 'Troll' && rules === '2014' ? 'f-troll-14'
+      : null;
+    if (!folderId) return [];
+    const hit = allDocs.find(d => d.folder === folderId && d.name === item.name && d.system.source.rules === rules);
+    return hit ? [{document: hit, source: 'gambits-premades', priority: 10, version: '2.1.44'}] : [];
+  };
+  const preferred = async (item, options) => (await native(item, options))[0]?.document;
+  const compendiumUtils = {
+    getAllAutomations: native, getGPSAutomation: async () => {},
+    getPreferredAutomation: preferred, getAppliedOrPreferredAutomation: preferred
+  };
+  const cpr = {
+    utils: {
+      compendiumUtils, itemUtils: {getSource: () => undefined},
+      constants: {itemTypes: ['weapon', 'equipment']},
+      genericUtils: {getCPRSetting: key => settings[key]}
+    }
+  };
+  const api = await activate({
+    core, cpr,
+    loadCorpus: async () => ({
+      ...await core.readCorpus({
+        packs, localItems: [], fields: ['folder'],
+        loadTitleIndex: async () => titleIndex,
+        loadGrouping: () => items => new Map(items.map(i => [i.uuid, {key: null}]))
+      }),
+      monsterFolders: collectPackFolders(packs, 'gambits-premades')
+    })
+  });
+  t.after(() => api.stop());
+
+  // 1. Neptunium pure-Chinese actor + feature (2014 & 2024)
+  const npActor = Object.freeze({
+    type: 'npc', name: '拟身怪', prototypeToken: Object.freeze({name: '拟身怪'}),
+    items: Object.freeze([]), flags: Object.freeze({neptunium: {englishName: 'Mimic'}})
+  });
+  const npFeat = Object.freeze({
+    name: '伪足', type: 'weapon', actor: npActor,
+    flags: Object.freeze({neptunium: {section: 'actions', englishName: 'Pseudopod'}})
+  });
+  assert.equal(await compendiumUtils.getPreferredAutomation(npFeat, {rules: 'legacy'}), mimic2014);
+  assert.equal(await compendiumUtils.getPreferredAutomation(npFeat, {rules: 'modern'}), mimic2024);
+
+  // 2. Neptunium rawEnglishName vs cleaned englishName
+  const dragonActor = Object.freeze({
+    type: 'npc', prototypeToken: Object.freeze({name: '成年红龙'}),
+    items: Object.freeze([]), flags: Object.freeze({neptunium: {englishName: 'Adult Red Dragon'}})
+  });
+  const breathFeat = Object.freeze({
+    name: '火焰吐息', type: 'feat', actor: dragonActor,
+    flags: Object.freeze({neptunium: {section: 'actions', englishName: 'Fire Breath', rawEnglishName: 'Fire Breath (Recharge 5-6)'}})
+  });
+  assert.equal(await compendiumUtils.getPreferredAutomation(breathFeat, {rules: 'legacy'}), breath2014);
+
+  // 3. Babele actor + feature, bilingual names, pure-Chinese titleIndex, and English feature on Chinese NPC
+  const babeleActor = {type: 'npc', prototypeToken: {name: '拟身怪'}, items: [], flags: {babele: {originalName: 'Mimic'}}};
+  assert.equal(await compendiumUtils.getPreferredAutomation({
+    name: '伪足', type: 'weapon', actor: babeleActor, flags: {babele: {originalName: 'Pseudopod'}}
+  }, {rules: 'legacy'}), mimic2014);
+  assert.equal(await compendiumUtils.getPreferredAutomation({
+    name: '伪足 Pseudopod', type: 'weapon', actor: {type: 'npc', prototypeToken: {name: '拟身怪 (Mimic)'}, items: []}
+  }, {rules: 'legacy'}), mimic2014);
+  assert.equal(await compendiumUtils.getPreferredAutomation({
+    name: '伪足', type: 'weapon', actor: {type: 'npc', prototypeToken: {name: '拟身怪'}, items: []}
+  }, {rules: 'legacy'}), mimic2014);
+  assert.equal(await compendiumUtils.getPreferredAutomation({
+    name: 'Pseudopod', type: 'weapon', actor: npActor
+  }, {rules: 'legacy'}), mimic2014);
+
+  // 4. Explicit English GM identifier override takes precedence over actor flags
+  assert.equal(await compendiumUtils.getPreferredAutomation({
+    name: '啃咬', type: 'weapon', actor: npActor, flags: {neptunium: {englishName: 'Bite'}}
+  }, {rules: 'legacy', identifier: 'Troll'}), trollBite2014);
+  assert.deepEqual(await compendiumUtils.getAllAutomations(npFeat, {rules: 'legacy', identifier: 'Troll'}), []);
+
+  // 5. Conflicting flags fail closed; unsupported monsters/features return []
+  assert.deepEqual(await compendiumUtils.getAllAutomations({
+    name: '伪足', type: 'weapon', actor: npActor,
+    flags: {neptunium: {englishName: 'Pseudopod'}, babele: {originalName: 'Bite'}}
+  }, {rules: 'legacy'}), []);
+  assert.deepEqual(await compendiumUtils.getAllAutomations({
+    name: '未知爪击', type: 'weapon',
+    actor: {type: 'npc', prototypeToken: {name: '不存在的怪'}, items: [], flags: {neptunium: {englishName: 'Unknown Monster'}}},
+    flags: {neptunium: {englishName: 'Claw'}}
+  }, {rules: 'legacy'}), []);
+});

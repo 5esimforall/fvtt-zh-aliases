@@ -1,8 +1,11 @@
 // @ts-check
 
+import {buildMonsterCatalogFromPacks, collectPackFolders, emptyMonsterCatalog} from './shared/adapter-runtime.mjs';
+
 // CPR 1.5.49 assigns editions by pack suffix for its standard MISC packs.
 const standard = ['misc-items', 'misc-class-features', 'misc-feats', 'misc-spells', 'misc-race-features', 'misc-actions'];
 const provider = 'midi-item-showcase-community';
+const monsterPack = provider + '.misc-monster-features';
 
 /**
  * @param {import('../../../types/aliases.d.ts').CorpusSnapshot['indexes']} indexes
@@ -49,6 +52,37 @@ export function catalogNames(indexes, mode, scope, {folders = new Map(), automat
 }
 
 /**
+ * @param {import('../../../types/aliases.d.ts').MiscPackFolderIndex} folders
+ * @returns {import('../../../types/aliases.d.ts').PackFolderNameIndex}
+ */
+function invertFolders(folders) {
+  /** @type {import('../../../types/aliases.d.ts').PackFolderNameIndex} */
+  const inverted = new Map();
+  for (const [packId, nameToId] of folders) {
+    /** @type {Map<string, string>} */
+    const idToName = new Map();
+    for (const [name, id] of nameToId) idToName.set(id, name);
+    inverted.set(packId, idToName);
+  }
+  return inverted;
+}
+
+/**
+ * @param {import('../../../types/aliases.d.ts').CorpusSnapshot['indexes']} indexes
+ * @param {number} mode
+ * @param {import('../../../types/aliases.d.ts').MiscCatalogContext} [context]
+ * @returns {import('../../../types/aliases.d.ts').MonsterCatalog}
+ */
+export function monsterCatalog(indexes, mode, {folders = new Map(), monsterFolders} = {}) {
+  if (![1, 2, 3, 4].includes(mode)) return emptyMonsterCatalog();
+  const folderNames = monsterFolders ?? invertFolders(folders);
+  return buildMonsterCatalogFromPacks(indexes, folderNames, [
+    {rules: '2014', packId: monsterPack},
+    {rules: '2024', packId: monsterPack + '-2024'}
+  ]);
+}
+
+/**
  * @param {{ entries(): IterableIterator<[string, any]> } | null | undefined} packs
  * @param {import('../../../types/aliases.d.ts').MiscCatalogContext['automations']} automations
  * @returns {import('../../../types/aliases.d.ts').MiscCatalogContext}
@@ -56,10 +90,11 @@ export function catalogNames(indexes, mode, scope, {folders = new Map(), automat
 export function catalogContext(packs, automations) {
   /** @type {import('../../../types/aliases.d.ts').MiscPackFolderIndex} */
   const folders = new Map();
-  if (!packs) return {folders, automations};
+  const monsterFolders = collectPackFolders(packs, provider);
+  if (!packs) return {folders, monsterFolders, automations};
   for (const [id, pack] of packs.entries()) {
     if (!id.startsWith(provider + '.') || !pack.visible) continue;
     folders.set(id, new Map([...(pack.folders?.values() ?? [])].map((/** @type {any} */ folder) => [folder.name, folder.id])));
   }
-  return {folders, automations};
+  return {folders, monsterFolders, automations};
 }

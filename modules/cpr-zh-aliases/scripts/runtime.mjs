@@ -1,7 +1,7 @@
 // @ts-check
 
 import {installLookupFallback} from './shared/medkit-lookup.mjs';
-import {lookupScope, yieldTurn} from './shared/adapter-runtime.mjs';
+import {buildMonsterCatalogFromPacks, collectPackFolders, isNpcMonsterItem, lookupScope, resolveMonsterLookup, yieldTurn} from './shared/adapter-runtime.mjs';
 
 /**
  * @typedef {import('../../../types/aliases.d.ts').AdapterReport} AdapterReport
@@ -16,6 +16,7 @@ import {lookupScope, yieldTurn} from './shared/adapter-runtime.mjs';
  * @typedef {import('../../../types/aliases.d.ts').CprCorpus} CprCorpus
  * @typedef {import('../../../types/aliases.d.ts').CprGlobal} CprGlobal
  * @typedef {import('../../../types/aliases.d.ts').CprMacroMap} CprMacroMap
+ * @typedef {import('../../../types/aliases.d.ts').MonsterCatalog} MonsterCatalog
  * @typedef {import('../../../types/aliases.d.ts').NameEvidenceEntry} NameEvidenceEntry
  * @typedef {import('../../../types/aliases.d.ts').NamePair} NamePair
  * @typedef {import('../../../types/aliases.d.ts').PackMapLike} PackMapLike
@@ -28,7 +29,8 @@ import {lookupScope, yieldTurn} from './shared/adapter-runtime.mjs';
  *   pairKnownNames: Set<string>,
  *   externalAliases: Record<string, unknown>,
  *   plans: Map<string, AliasPlan>,
- *   sourcesCache: Map<string, Set<string>>
+ *   sourcesCache: Map<string, Set<string>>,
+ *   monsterCatalog?: MonsterCatalog
  * }} CprScopedState
  * @typedef {{ report: AdapterReport, aliases?: undefined } | {
  *   report: AdapterReport,
@@ -46,7 +48,7 @@ const lookupPacks = [
 ];
 const DEFAULT_ITEM_TYPES = ['weapon', 'equipment', 'consumable', 'tool', 'backpack', 'loot'];
 export const CPR_FIELDS = ['flags.chris-premades.info.identifier', 'flags.chris-premades.info.rules',
-  'flags.chris-premades.info.aliases'];
+  'flags.chris-premades.info.aliases', 'folder'];
 const extraTranslations = ['chris-premades.CPRActions', 'chris-premades.CPRActions2024'];
 
 /**
@@ -95,6 +97,45 @@ function lookupSources(cpr, packs, {rules = null, includeMonster = true} = {}) {
     }
   }
   return sources;
+}
+
+/**
+ * @param {CprGlobal} cpr
+ * @param {PackMapLike | null | undefined} packs
+ * @param {CorpusSnapshot['indexes']} indexes
+ * @returns {MonsterCatalog}
+ */
+function buildCprMonsterCatalog(cpr, packs, indexes) {
+  const folders = collectPackFolders(packs);
+  /** @type {Array<{ rules: RulesEdition, packId: string, extraKeys: (row: CorpusItemRow) => string[] }>} */
+  const specs = [];
+  /** @type {Array<[RulesEdition, string | undefined, CprMacroMap | undefined]>} */
+  const entries = [
+    ['2014', cpr.utils?.constants?.packs?.monsterFeatures, cpr.legacyMacros],
+    ['2024', cpr.utils?.constants?.modernPacks?.monsterFeatures, cpr.macros]
+  ];
+  for (const [rules, packId, macros] of entries) {
+    if (!packId) continue;
+    specs.push({
+      rules,
+      packId,
+      extraKeys: row => {
+        const info = cprInfo(row);
+        /** @type {string[]} */
+        const extra = [];
+        for (const alias of Array.isArray(info?.aliases) ? info.aliases : []) {
+          if (typeof alias === 'string') extra.push(alias);
+        }
+        const macro = info?.identifier ? macros?.[info.identifier] : undefined;
+        if (typeof macro?.name === 'string') extra.push(macro.name);
+        for (const alias of Array.isArray(macro?.aliases) ? macro.aliases : []) {
+          if (typeof alias === 'string') extra.push(alias);
+        }
+        return extra;
+      }
+    });
+  }
+  return buildMonsterCatalogFromPacks(indexes, folders, specs);
 }
 
 /**
@@ -297,20 +338,33 @@ export function createController(options) {
   /**
    * @param {any} item
    * @param {any} lookupOptions
-   * @returns {string | null}
+   * @returns {import('../../../types/aliases.d.ts').LookupResolution}
    */
   function resolve(item, lookupOptions) {
     const valid = scopedState?.corpus.isAccessCurrent
       ? scopedState.corpus.isAccessCurrent()
       : scopedState?.corpus.isCurrent?.() !== false;
     if (scopedState && !valid) scopedState = null;
-    if (!scopedState || !/\p{Script=Han}/u.test(item.name)) return null;
+    if (!scopedState) return null;
     const cpr = options.cpr;
     const utils = cpr?.utils;
     const getCPRSetting = utils?.genericUtils?.getCPRSetting;
     if (!cpr || !utils || typeof getCPRSetting !== 'function') return null;
     const enabledSources = getCPRSetting('additionalCompendiums');
     if (enabledSources && typeof enabledSources === 'object' && !Object.hasOwn(enabledSources, 'chris-premades')) return null;
+    if (isNpcMonsterItem(item)) {
+      const rules = core.rulesEdition(lookupOptions?.rules ?? 'legacy');
+      if (!rules) return null;
+      scopedState.monsterCatalog ??= buildCprMonsterCatalog(cpr, options.packs, scopedState.corpus.indexes);
+      return resolveMonsterLookup({
+        corpus: scopedState.corpus,
+        catalog: scopedState.monsterCatalog,
+        item,
+        options: lookupOptions,
+        rules
+      });
+    }
+    if (!/\p{Script=Han}/u.test(item.name)) return null;
     const itemTypes = Array.isArray(utils.constants?.itemTypes) ? utils.constants.itemTypes : DEFAULT_ITEM_TYPES;
     const scope = lookupScope(item, lookupOptions, core, itemTypes);
     if (!scope) return null;

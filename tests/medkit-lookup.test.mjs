@@ -230,3 +230,76 @@ test('source-order failures and non-array retries preserve native results; appli
   assert.equal(errors.at(-1), 'Expected automation candidates');
   stop();
 });
+
+test('structured monster resolution proxies actor prototypeToken and passes identifier without mutating caller objects', async () => {
+  const retryCalls = [];
+  const mimicDoc = Object.freeze({uuid: 'cpr.mimic.pseudopod'});
+  const trollDoc = Object.freeze({uuid: 'cpr.troll.bite'});
+  const npcActor = Object.freeze({
+    type: 'npc',
+    items: Object.freeze([]),
+    prototypeToken: Object.freeze({name: '拟身怪'}),
+    readActorType() { assert.equal(this, npcActor); return this.type; }
+  });
+  const featItem = Object.freeze({
+    name: '伪足',
+    type: 'weapon',
+    actor: npcActor,
+    parent: npcActor
+  });
+  const englishFeatChineseActor = Object.freeze({
+    name: 'Bite',
+    type: 'weapon',
+    actor: npcActor,
+    parent: npcActor
+  });
+  const utils = {
+    getAllAutomations: async (view, received) => {
+      const monster = received.identifier ?? view.actor?.prototypeToken?.name;
+      retryCalls.push({name: view.name, token: view.actor?.prototypeToken?.name, parentToken: view.parent?.prototypeToken?.name, identifier: received.identifier});
+      if (monster === 'Mimic' && view.name === 'Pseudopod') return [{source: cpr, priority: 0, document: mimicDoc}];
+      if (monster === 'Troll' && view.name === 'Bite') return [{source: gps, priority: 1, document: trollDoc}];
+      return [];
+    },
+    getPreferredAutomation: async () => undefined
+  };
+  let monsterPlan = {name: 'Pseudopod', monster: 'Mimic'};
+  const stopCpr = installGPS({
+    compendiumUtils: utils,
+    source: cpr,
+    resolve: item => item.name === '伪足' ? monsterPlan : null
+  });
+  const stopGps = installGPS({
+    compendiumUtils: utils,
+    source: gps,
+    resolve: item => item.name === 'Bite' ? {name: 'Bite', monster: 'Troll'} : null
+  });
+  const origOptions = Object.freeze({rules: 'legacy'});
+  const cprRes = await utils.getAllAutomations(featItem, origOptions);
+  assert.equal(cprRes.length, 1);
+  assert.equal(cprRes[0].document, mimicDoc);
+  assert.equal(featItem.name, '伪足');
+  assert.equal(npcActor.prototypeToken.name, '拟身怪');
+  assert.deepEqual(origOptions, {rules: 'legacy'});
+  assert.deepEqual(retryCalls, [
+    {name: '伪足', token: '拟身怪', parentToken: '拟身怪', identifier: undefined},
+    {name: 'Pseudopod', token: 'Mimic', parentToken: 'Mimic', identifier: 'Mimic'}
+  ]);
+
+  // Even when feature name is already English, differing monster translation triggers retry
+  const trollRes = await utils.getPreferredAutomation(englishFeatChineseActor, {rules: 'legacy', identifier: '拟身怪'});
+  assert.equal(trollRes, trollDoc);
+
+  // Post-await invalidation drops structured candidate
+  let releasePending;
+  const pending = new Promise(resolve => { releasePending = resolve; });
+  utils.getAllAutomations = async (view, received) => view.name === 'Pseudopod' && received.identifier === 'Mimic' ? pending : [];
+  stopCpr();
+  stopGps();
+  const stopDynamic = installGPS({compendiumUtils: utils, source: cpr, resolve: () => monsterPlan});
+  const promise = utils.getPreferredAutomation(featItem, {rules: 'legacy'});
+  monsterPlan = null;
+  releasePending([{source: cpr, priority: 0, document: mimicDoc}]);
+  assert.equal(await promise, undefined);
+  stopDynamic();
+});

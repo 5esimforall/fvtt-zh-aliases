@@ -871,3 +871,123 @@ test('CPR controller resolves fresh and colliding Neptunium items directly while
   assert.deepEqual(await compendiumUtils.getAllAutomations(unsupportedSpell, {rules: 'legacy'}), []);
   assert.equal(await compendiumUtils.getPreferredAutomation(unsupportedSpell, {rules: 'legacy'}), undefined);
 });
+
+test('CPR controller resolves scoped monster features including macros without mutating global renamedItems', async t => {
+  const {createController} = await import('../modules/cpr-zh-aliases/scripts/runtime.mjs');
+  const renamedItems = {};
+  const docs = {
+    pseudopod14: {
+      _id: 'p14', uuid: 'cpr.monster14.p14', name: 'Pseudopod', type: 'weapon', folder: 'mimic-14',
+      flags: {'chris-premades': {info: {identifier: 'mimicPseudopod', aliases: ['Pseudopod Strike']}}}
+    },
+    pseudopod24: {
+      _id: 'p24', uuid: 'cpr.monster24.p24', name: 'Pseudopod', type: 'weapon', folder: 'mimic-24',
+      flags: {'chris-premades': {info: {identifier: 'mimicPseudopod'}}}
+    },
+    breath14: {
+      _id: 'b14', uuid: 'cpr.monster14.b14', name: 'Fire Breath', type: 'feat', folder: 'dragon-14',
+      flags: {'chris-premades': {info: {identifier: 'redDragonFireBreath'}}}
+    },
+    fireball14: {
+      _id: 'fb14', uuid: 'cpr.spells14.fb14', name: 'Fireball', type: 'spell',
+      flags: {'chris-premades': {info: {identifier: 'fireball'}}}
+    }
+  };
+  const packs = new Map([
+    ['cpr.monster14', {
+      visible: true, documentName: 'Item',
+      folders: [{id: 'mimic-14', name: 'Mimic'}, {id: 'dragon-14', name: 'Adult Red Dragon'}],
+      getIndex: async () => [docs.pseudopod14, docs.breath14]
+    }],
+    ['cpr.monster24', {
+      visible: true, documentName: 'Item',
+      folders: [{id: 'mimic-24', name: 'Mimic'}],
+      getIndex: async () => [docs.pseudopod24]
+    }],
+    ['cpr.spells14', {visible: true, documentName: 'Item', getIndex: async () => [docs.fireball14]}]
+  ]);
+  const titleIndex = Object.fromEntries([...BASE_ITEM_PACKS, 'chris-premades.CPRActions', 'chris-premades.CPRActions2024'].map(id => [id, {titles: {}}]));
+  titleIndex['dnd5e.monsters'] = {titles: {Mimic: '拟身怪'}};
+  titleIndex['dnd5e.monsterfeatures'] = {titles: {Pseudopod: '伪足'}};
+  const legacyMacros = {
+    mimicPseudopod: {name: 'Pseudopod', aliases: ['Fake Foot']},
+    redDragonFireBreath: {name: 'Fire Breath (Recharge 5-6)'},
+    fireball: {name: 'Fireball'}
+  };
+  const macros = {mimicPseudopod: {name: 'Pseudopod'}};
+  const nativeAll = async (item, opts = {}) => {
+    const rules = core.rulesEdition(opts.rules ?? 'legacy');
+    if (item.type === 'spell') {
+      const target = renamedItems[item.name] ?? item.name;
+      return target === 'Fireball' ? [{document: docs.fireball14, source: 'chris-premades', priority: 0}] : [];
+    }
+    if (item.actor?.type === 'npc') {
+      const folderName = opts.identifier ?? item.actor?.prototypeToken?.name;
+      const folderId = folderName === 'Mimic' ? (rules === '2024' ? 'mimic-24' : 'mimic-14')
+        : folderName === 'Adult Red Dragon' && rules === '2014' ? 'dragon-14' : null;
+      if (!folderId) return [];
+      const macroMatch = Object.entries(rules === '2024' ? macros : legacyMacros)
+        .find(([, m]) => m.name === item.name || m.aliases?.includes(item.name))?.[0];
+      const hit = Object.values(docs).find(d => d.folder === folderId && (
+        d.name === item.name ||
+        d.flags?.['chris-premades']?.info?.aliases?.includes(item.name) ||
+        (macroMatch && d.flags?.['chris-premades']?.info?.identifier === macroMatch)
+      ));
+      return hit ? [{document: hit, source: 'chris-premades', priority: 0}] : [];
+    }
+    return [];
+  };
+  const compendiumUtils = {
+    getAllAutomations: nativeAll,
+    getPreferredAutomation: async (item, opts) => (await nativeAll(item, opts))[0]?.document,
+    getAppliedOrPreferredAutomation: async (item, opts) => (await nativeAll(item, opts))[0]?.document
+  };
+  const settings = {thirdParty: false, additionalCompendiums: {'chris-premades': 0}};
+  const cpr = {
+    macros, legacyMacros,
+    utils: {
+      constants: {packs: {spells: 'cpr.spells14', monsterFeatures: 'cpr.monster14'}, modernPacks: {monsterFeatures: 'cpr.monster24'}, itemTypes: ['weapon', 'equipment']},
+      genericUtils: {getCPRSetting: key => settings[key]},
+      itemUtils: {getSource: () => undefined},
+      compendiumUtils
+    }
+  };
+  const api = createController({
+    core, cpr, renamedItems, packs,
+    loadCorpus: opts => core.readCorpus({
+      ...opts, packs, localItems: [],
+      loadTitleIndex: async () => titleIndex,
+      loadGrouping: () => items => new Map(items.map(i => [i.uuid, {key: null}]))
+    })
+  });
+  t.after(() => api.stop());
+  await api.refresh();
+
+  assert.equal(Object.hasOwn(renamedItems, '伪足'), false);
+  assert.equal(Object.hasOwn(renamedItems, '拟身怪'), false);
+
+  const mimic = {type: 'npc', prototypeToken: {name: '拟身怪'}, items: [], flags: {neptunium: {englishName: 'Mimic'}}};
+  const pseudopod = {name: '伪足', type: 'weapon', actor: mimic, flags: {neptunium: {section: 'actions', englishName: 'Pseudopod'}}};
+  assert.equal(await compendiumUtils.getPreferredAutomation(pseudopod, {rules: 'legacy'}), docs.pseudopod14);
+  assert.equal(await compendiumUtils.getPreferredAutomation(pseudopod, {rules: 'modern'}), docs.pseudopod24);
+  assert.equal(await compendiumUtils.getAppliedOrPreferredAutomation(pseudopod, {rules: 'legacy'}), docs.pseudopod14);
+
+  // Macro alias / rawEnglishName with recharge resolves inside dragon folder
+  const dragon = {type: 'npc', prototypeToken: {name: '成年红龙'}, items: [], flags: {neptunium: {englishName: 'Adult Red Dragon'}}};
+  const breath = {name: '火焰吐息', type: 'feat', actor: dragon, flags: {neptunium: {section: 'actions', englishName: 'Fire Breath', rawEnglishName: 'Fire Breath (Recharge 5-6)'}}};
+  assert.equal(await compendiumUtils.getPreferredAutomation(breath, {rules: 'legacy'}), docs.breath14);
+
+  // Embedded NPC spell keeps ordinary spell lookup path
+  const npcSpell = {name: '火球术', type: 'spell', actor: mimic, flags: {neptunium: {englishName: 'Fireball'}}};
+  assert.equal(await compendiumUtils.getPreferredAutomation(npcSpell, {rules: 'legacy'}), docs.fireball14);
+
+  // Explicit override + conflicting flag boundary
+  assert.equal(await compendiumUtils.getPreferredAutomation({
+    name: '火焰吐息', type: 'feat', actor: mimic, flags: {neptunium: {englishName: 'Fire Breath', rawEnglishName: 'Fire Breath (Recharge 5-6)'}}
+  }, {rules: 'legacy', identifier: 'Adult Red Dragon'}), docs.breath14);
+  assert.deepEqual(await compendiumUtils.getAllAutomations({
+    ...pseudopod,
+    flags: {neptunium: {englishName: 'Pseudopod'}, babele: {originalName: 'Adhesive'}}
+  }, {rules: 'legacy'}), []);
+  assert.equal(Object.hasOwn(renamedItems, '伪足'), false);
+});

@@ -32,7 +32,7 @@ Hooks.once('cprReady', async () => {
     loadCorpus: async () => {
       if (!core) throw new Error('Truesight unavailable');
       return {
-        ...await core.loadCorpus({fields: ['folderId']}),
+        ...await core.loadCorpus({fields: ['folderId', 'folder']}),
         miscCatalog: catalogContext(typeof game !== 'undefined' ? game.packs : undefined, CONFIG['midi-item-showcase-community']?.automations)
       };
     },

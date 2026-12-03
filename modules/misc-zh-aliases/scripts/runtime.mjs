@@ -1,6 +1,6 @@
 // @ts-check
 
-import {catalogNames} from './catalog.mjs';
+import {catalogNames, monsterCatalog} from './catalog.mjs';
 import {activateProvider} from './shared/adapter-runtime.mjs';
 
 /**
@@ -11,7 +11,9 @@ import {activateProvider} from './shared/adapter-runtime.mjs';
 /** @type {MiscProviderDescriptor} */
 const provider = {
   id: 'misc', source: 'midi-item-showcase-community', lookupMethod: 'getMISCAutomation', modeSetting: 'miscPremades',
-  catalogNames: (corpus, mode, scope) => catalogNames(corpus.indexes, mode, scope, corpus.miscCatalog)
+  catalogNames: (corpus, mode, scope) => catalogNames(corpus.indexes, mode, scope, corpus.miscCatalog),
+  monsterCatalog: (corpus, mode) => monsterCatalog(
+    corpus.indexes, mode, corpus.miscCatalog ?? {monsterFolders: corpus.monsterFolders})
 };
 
 /**

@@ -7,9 +7,9 @@
 | 插件 | 输入 | 输出与外部副作用 |
 | --- | --- | --- |
 | `truesight` | Quick Insert 可见索引、来源、世界共享审核、可选译表与原名、适配层候选 | 审核成员关系、只读名称快照、计划与诊断；GM 管理世界共享审核，消费端按原生权限读取结果 |
-| `cpr-zh-aliases` | 基座快照、CPR 配置与宏名称、既有映射 | 将全局无歧义新增名称写入本客户端 `CONFIG.chrisPremades.renamedItems`，同时向共享查询路由注册按代际／类别／条目消歧的 CPR 名称解析 |
-| `gps-zh-aliases` | 基座快照、GPS 合集目录、CPR 的 GPS 集成模式 | 向共享查询路由注册 GPS 名称解析，仅补回缺少的 GPS 候选 |
-| `misc-zh-aliases` | 基座快照、MISC 合集目录、文件夹与 factory 配置、CPR 的 MISC 集成模式 | 向同一路由注册 MISC 名称解析，仅补回缺少的 MISC 候选 |
+| `cpr-zh-aliases` | 基座快照、CPR 配置与宏名称、既有映射 | 将玩家与全局无歧义新增名称写入本客户端 `CONFIG.chrisPremades.renamedItems`（绝不写入怪物特性条目），同时向共享查询路由注册按代际／类别／条目消歧的 CPR 名称解析及按怪物文件夹作用域解析的非法术 NPC 特性查找 |
+| `gps-zh-aliases` | 基座快照、GPS 合集目录（含 `gps-monster-features*` 文件夹）、CPR 的 GPS 集成模式 | 向共享查询路由注册 GPS 玩家与怪物文件夹作用域名称解析，仅补回缺少的 GPS 候选 |
+| `misc-zh-aliases` | 基座快照、MISC 合集目录（含 `misc-monster-features*` 文件夹）、文件夹与 factory 配置、CPR 的 MISC 集成模式 | 向同一路由注册 MISC 玩家与怪物文件夹作用域名称解析，仅补回缺少的 MISC 候选 |
 
 三个名称适配只导入自己目录中的文件，通过 `game.modules.get("truesight").api.names` 调用基座。名称层没有自动化提供方依赖或协议字段；聚类层沿用原有索引自动化标记作为展示元数据，不调用提供方代码。CPR 标识、宏表、GPS/MISC 合集清单和来源模式均在各适配插件内解释。基座和三个适配发行包可以独立解压，三个适配插件只依赖基座和各自实际需要的上游模块。
 
@@ -21,7 +21,7 @@
 
 CPR 适配在 `cprReady` 后读取 CPR 实际配置的合集 ID，尊重可见性与 `thirdParty` 设置。通过 CPR 宏表解释 `flags.chris-premades.info.identifier`，这与 `system.identifier` 是不同字段。CPR 动作译表也由该适配层追加到共同译表来源，而非写死在基座中。
 
-CPR 的全局映射入口是一张扁平显示名表，因此其全局计划保持跨代际、跨类型一致，避免误导直接查找；所有输入加载和计划生成完成后才原子替换自己拥有的键，已有外部映射及原生名称保留。初始化失败时撤回己方键。同时，控制器通过共享查询路由注册作用域为 CPR、按规则代际／特性类别／角色类型与条目自身证据（`flags.babele.originalName`／`flags.neptunium.englishName`／`originalName`、`_stats.compendiumSource` 所属组、`system.identifier`、完整双语名）消歧的 Medkit 与外部状态后备查找，使同名跨类或跨代际能力（如「狂暴」「偷袭」「动作如潮」「拨挡攻击」「圣疗」）以及新导入但尚未进入全局表的条目（包括默认跳过 `names` 重建的 NPC 内嵌物品），都能按需要即时核对对应自动化（已在 CPR 全局 `renamedItems` 中原生命中的条目除外）。停用或 `api.stop()` 会同时撤回 `renamedItems` 中己方键并恢复查询路由。审核通知自动刷新，异步过期构建不再写入。
+CPR 的全局映射入口是一张扁平显示名表，因此其全局计划保持跨代际、跨类型一致，避免误导直接查找；所有输入加载和计划生成完成后才原子替换自己拥有的键，已有外部映射及原生名称保留。初始化失败时撤回己方键。同时，控制器通过共享查询路由注册作用域为 CPR、按规则代际／特性类别／角色类型与条目自身证据（`flags.babele.originalName`／`flags.neptunium.englishName`／`originalName`、`_stats.compendiumSource` 所属组、`system.identifier`、完整双语名）消歧的 Medkit 与外部状态后备查找，使同名跨类或跨代际能力（如「狂暴」「偷袭」「动作如潮」「拨挡攻击」「圣疗」）以及新导入但尚未进入全局表的条目（包括默认跳过 `names` 重建的 NPC 内嵌法术与非玩家怪物特性），都能按需要即时核对对应自动化（已在 CPR 全局 `renamedItems` 中原生命中的条目除外）。对于非法术 NPC 怪物特性，`resolveMonsterLookup` 先在当前提供方的怪物文件夹索引中确定怪物英文文件夹名（尊重不带汉字的显式 `options.identifier` 覆盖；否则依次检查主体权威原名标记、双语名与 `titleIndex` 唯一反查，且显式原名矛盾时停步），再在该怪物文件夹作用域内匹配 `flags.neptunium.rawEnglishName`/`englishName`、`flags.babele.originalName`、英文名、双语尾缀或唯一的 `titleIndex` 译名，不将任何怪物条目写入全局 `renamedItems`。停用或 `api.stop()` 会同时撤回 `renamedItems` 中己方键并恢复查询路由。审核通知自动刷新，异步过期构建不再写入。
 
 ## 共享查询与外部状态
 
@@ -43,11 +43,11 @@ CPR 1.5.49 的 Medkit 通过公开的 `getAllAutomations` 查询候选，菜单�
 
 ## GPS 适配
 
-GPS 使用 `getGPSAutomation` 作为必要的上游能力检查，目录按 CPR 的 `gambitPremades` 模式纳入常规、自制与第三方合集，按合集后缀区分规则代际。官方 aliases 已使命中时，共享路由保留该原生候选。初始化目录晚于 `cprReady` 完成时，后续查询会继续询问原入口；不介入 NPC 专属特性的怪物身份匹配。
+GPS 使用 `getGPSAutomation` 作为必要的上游能力检查，目录按 CPR 的 `gambitPremades` 模式纳入常规、自制与第三方合集，以及 `gps-monster-features*` 怪物合集文件夹目录，按合集后缀区分规则代际。官方 aliases 已使命中时，共享路由保留该原生候选。初始化目录晚于 `cprReady` 完成时，后续查询会继续询问原入口。
 
 ## MISC 适配
 
-MISC 使用 `getMISCAutomation` 作为必要的上游能力检查，按 `miscPremades` 模式读取六种常规合集及自制 Items、UA Spells 文件夹，排除配置中的 factory 条目。常规与自制目录按合集后缀区分代际，UA 法术按行内 `system.source.rules` 区分。文件夹与 factory 配置属于 MISC 适配上下文，名称对和歧义判断仍由基座提供。上游 UA 职业特性路径及 NPC 身份边界见 [使用说明](../README.md#名称怎样匹配)。
+MISC 使用 `getMISCAutomation` 作为必要的上游能力检查，按 `miscPremades` 模式读取六种常规合集、`misc-monster-features*` 怪物合集文件夹目录及自制 Items、UA Spells 文件夹，排除配置中的 factory 条目。常规与自制目录按合集后缀区分代际，UA 法术按行内 `system.source.rules` 区分。文件夹与 factory 配置属于 MISC 适配上下文，名称对和歧义判断仍由基座提供。上游 UA 职业特性路径及 NPC 身份边界见 [使用说明](../README.md#名称怎样匹配)。
 
 ## 当前接入范围与验证边界
 
