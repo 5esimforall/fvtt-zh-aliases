@@ -11,7 +11,7 @@
     "build": "node tools/build.mjs"
   },
   "devDependencies": {
-    "fvtt-types": "github:5esimforall/fvtt-types-v13#v13.351.0",
+    "fvtt-types": "github:5esimforall/fvtt-types-v13#v13.351.1",
     "typescript": "^7.0.2"
   }
 }
