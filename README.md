@@ -17,7 +17,7 @@
 
 ## 安装与使用
 
-1. 在本项目运行 `npm run package`，取得三个适配插件 ZIP；在同级 `truesight` 项目运行 `npm run package`，取得基座 ZIP。也可以复制各项目的可安装模块源码目录，并按模块 ID 命名安装目录。
+1. 在本项目运行 `pnpm run package`，取得三个适配插件 ZIP；在同级 `truesight` 项目运行 `pnpm run package`，取得基座 ZIP。也可以复制各项目的可安装模块源码目录，并按模块 ID 命名安装目录。
 2. 将 `truesight` 和所需适配插件的文件夹放入 Foundry 用户数据的 `Data/modules/`。每个目录中的 `module.json` 必须直接位于该目录内。若只用 GPS 或 MISC 名称支持，无需安装 CPR 中文别名适配插件。
 3. 重启 Foundry 服务发现新模块，在世界中启用基座、所需适配插件及表中依赖，重新载入客户端。GM 与玩家不必各自运行宏。
 4. 打开物品的 CPR Medkit。CPR 可用 `Misty Step` 对照「迷踪步」及双语名；GPS 可用 `Indomitable` 对照「不屈」及双语名。MISC 可用 `Deflect Missiles` 对照「拨挡飞弹」和「拨挡飞弹 Deflect Missiles」。保持物品类型和规则代际相同，并在 CPR 的自动化来源配置中启用对应来源。
@@ -97,22 +97,22 @@ docs/              # 架构与评估记录
 
 集成测试需要同级 `../truesight/module/` 源码；本项目不打包或复制基座。基座的独立测试、检查与打包在其项目内执行。
 
-使用 Node.js 22 或以上版本；运行 `npm run check`（含 `tsc --noEmit`）前先通过 `npm install` 安装开发依赖，打包及打包测试使用系统 `zip`、`unzip`。
+使用 Node.js 22 或以上版本；运行 `pnpm run check`（含 `tsc --noEmit`）前先通过 `pnpm install` 安装开发依赖，打包及打包测试使用系统 `zip`、`unzip`。
 
-修改 `shared/` 后先运行构建；测试和检查会拒绝过期的生成副本，其中 `npm run check` 也会运行 `types/aliases.d.ts` 与共享／目录模块的静态类型检查（`npm run typecheck`）。打包也会自动构建共享代码，三个 ZIP 仍可独立安装。
+修改 `shared/` 后先运行构建；测试和检查会拒绝过期的生成副本，其中 `pnpm run check` 也会运行 `types/aliases.d.ts` 与共享／目录模块的静态类型检查（`pnpm run typecheck`）。打包也会自动构建共享代码，三个 ZIP 仍可独立安装。
 
 ```sh
-npm run build
-npm test
-npm run check
-npm run package
+pnpm run build
+pnpm test
+pnpm run check
+pnpm run package
 ```
 
 可选的本机源码回放：
 
 ```sh
 modules="$HOME/Library/Application Support/FoundryVTT/Data/modules"
-CPR_MODULES_DIR="$modules" npm test
+CPR_MODULES_DIR="$modules" pnpm test
 ```
 
 `CPR_MODULES_DIR` 启用 CPR 自有查找、Medkit→GPS/MISC、标题菜单、Tidy 状态及已应用／首选查询回放，读取已安装 CPR 的 source map 和汉化标题索引。这些回放均使用内存合集夹具，不连接世界；未提供路径时跳过对应回放。它们不能代替部署后的实机 Medkit 检查。
